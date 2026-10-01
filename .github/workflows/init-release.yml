@@ -120,6 +120,10 @@ jobs:
           sed -i \
             -e "s/^\(\s*DEPENDENCIES_CHART_VERSION:\s*\).*/\1\"v$VERSION\"/" \
             .github/workflows/deploy-dependencies.yml
+          # Bump package.json without creating a git tag.
+          npm version ${{ inputs.version }} --no-git-tag-version --allow-same-version
+          git add .
+          git commit -m "chore: update version to ${{ inputs.version }}"
 
           # Pin the bootstrap script to the release
           create_user_sha=$(sha256sum scripts/bootstrap/create-provision-user.sh | cut -d ' ' -f 1)
