@@ -39,6 +39,11 @@
 - SSH keys of users are now exactly the `ssh_keys` of the inventory, so a removed key loses access when the playbook runs with the `users` tag. When `additional_keys_for_provisioning_user` is set, it replaces all keys of the provisioning user and must include the key the provisioning connects with. Removed users lose their sudo rules, `~/.ssh` and `~/.kube`
 - Only `admin` users get `cluster-admin` now. Operators get a read-only Kubernetes role: no secrets, `exec`, port-forward or changes. Kubernetes access of removed users is withdrawn when the playbook runs with the `users` tag. Client certificates are valid for 400 days (`kube_user_cert_days`), so run the playbook at least once in that time
 - Added `e2e.yml` workflow that runs Playwright tests from the `COUNTRYCONFIG_REPOSITORY` repository against an environment. `deploy-opencrvs.yml` calls it after post-deploy validation when the environment has `E2E_ENABLED=true` (configured with `environment:init`). [#13345](https://github.com/opencrvs/opencrvs-core/issues/13345)
+## 2.1.2
+
+### Bug fixes
+
+- The GitHub to Kubernetes environment sync no longer prints secret manifests to the workflow log [#409](https://github.com/opencrvs/infrastructure/pull/409)
 
 ## 2.1.1
 
