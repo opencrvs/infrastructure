@@ -16,19 +16,11 @@ on:
       core-image-tag:
         description: "Tag of the core image"
         required: true
-<<<<<<< HEAD
         default: "v2.2.0"
       countryconfig-image-tag:
         description: "Tag of the countryconfig image"
         required: true
         default: "v2.2.0"
-=======
-        default: "v2.1.2"
-      countryconfig-image-tag:
-        description: "Tag of the countryconfig image"
-        required: true
-        default: "v2.1.2"
->>>>>>> c4eb5ca (chore: update version to 2.1.2)
       data-seed-enabled:
         description: "Data seeding during deployment"
         required: false
