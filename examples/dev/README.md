@@ -99,7 +99,7 @@ You will need to provide the following values and answers to the following quest
 - Configure Email/SMS notifications for alerting
 
 > [!NOTE]
-> OpenCRVS environment is provisioned with and deployed as Helm charts. Configuration files are created at first run of `yarn environment:init`, all further changes should be made manually at `environments/<environment name>/`
+> OpenCRVS environment is provisioned with and deployed as Helm charts. Configuration files are created at first run of `pnpm environment:init`, all further changes should be made manually at `environments/<environment name>/`
 
 ---
 
@@ -109,13 +109,13 @@ You will need to provide the following values and answers to the following quest
   ```
   git clone <repository url>
   ```
-- Install yarn dependencies:
+- Install dependencies with pnpm. If you don't have pnpm, run `corepack enable` first:
   ```
-  yarn
+  pnpm install
   ```
 - Create environment:
   ```
-  yarn environment:init
+  pnpm environment:init
   ```
 - Answer all questions, pay attention to the following items
 - On the final step you will get code snipped with command to be executed on servers (master, worker, backup), example:
