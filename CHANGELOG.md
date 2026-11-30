@@ -6,6 +6,14 @@
 
 - Container registry other than Docker Hub. The `DOCKERHUB_ACCOUNT`, `DOCKERHUB_REPO`, `DOCKER_USERNAME` and `DOCKER_TOKEN` secrets are renamed to `REGISTRY_ORGANISATION`, `REGISTRY_REPOSITORY`, `REGISTRY_USERNAME` and `REGISTRY_TOKEN`, the new variable `REGISTRY_HOST` (default `docker.io`) sets the registry, and the pull secret is now `registry-credentials`. The secrets migration workflow copies the secrets, and `dockerhub-credentials` is still created next to the new pull secret [#14209](https://github.com/opencrvs/opencrvs-core/issues/14209)
 
+## 2.1.4
+
+### Bug fixes
+
+- The repository now uses pnpm throughout. `package.json` already required pnpm, so `yarn` and `yarn environment:init` failed, but the repository still shipped a `yarn.lock` and the docs said to use yarn. `yarn.lock` is replaced by `pnpm-lock.yaml` with the same dependency versions, and the docs now say `pnpm install` and `pnpm environment:init`.
+
+## 2.1.3
+
 ### Improvements
 
 - Provision Infrastructure, Deploy Dependencies and Deploy OpenCRVS now start with the new `Check private network` workflow. The workflow fails if `DOMAIN`, `KUBE_MASTER_NODE` or `KUBE_API_HOST` is reachable from the public internet. It tests TCP ports 22, 80 and 443 on `DOMAIN`, and ports 22, 80, 443, 6443, 2379, 2380, 10250, 10257, 10259, 179 and 5473 on the two Kubernetes hosts. To skip the check, set the `PRIVATE_NETWORK_REQUIRED` variable of the GitHub environment to `false` [#14225](https://github.com/opencrvs/opencrvs-core/issues/14225)
