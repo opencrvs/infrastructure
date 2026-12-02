@@ -321,6 +321,66 @@ jobs:
             echo "ℹ️  Container registry credentials not provided, skipping Docker Registry Secret creation"
           fi
 
+      # Makes the Kubernetes Secret "integration-secret-hashes" for events. It
+      # holds the SHA-256 hash of the secret of each integration:
+      #   {"<client id>": "<SHA-256 of the client secret>"}
+      # When an integration logs in, events hashes the secret that it sends and
+      # compares the result with this hash. The plain secret stays in GitHub and
+      # does not go into the cluster.
+      #
+      # INTEGRATION_NAMES is a comma-separated variable, for example "MOSIP,DHIS2".
+      # For each name, the environment has the secrets INTEGRATION_<NAME>_CLIENT_ID
+      # and INTEGRATION_<NAME>_CLIENT_SECRET.
+      - name: Hash integration secrets
+        if: inputs.namespace_template == 'opencrvs'
+        env:
+          INTEGRATION_NAMES: ${{ vars.INTEGRATION_NAMES }}
+          NAMESPACE: ${{ inputs.namespace_template }}-${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${INTEGRATION_NAMES//[[:space:],]/}" ]; then
+            echo "ℹ️  INTEGRATION_NAMES is not set, skipping the integration secret hashes"
+            exit 0
+          fi
+
+          # Values in the env file are base64 encoded, see the export step above
+          read_value() {
+            grep "^$1=" "$env_file" | cut -d= -f2- | tail -1 || true
+          }
+
+          hashes='{}'
+          IFS=',' read -ra names <<< "$INTEGRATION_NAMES"
+          for name in "${names[@]}"; do
+            name=$(echo "$name" | tr -d '[:space:]')
+            [ -z "$name" ] && continue
+
+            client_id=$(read_value "INTEGRATION_${name}_CLIENT_ID")
+            client_secret=$(read_value "INTEGRATION_${name}_CLIENT_SECRET")
+
+            # Without its hash, events disables the integration. So a missing
+            # secret stops only this integration, not the sync of every Secret.
+            if [ -z "$client_id" ] || [ -z "$client_secret" ]; then
+              echo "::warning::Integration $name has no INTEGRATION_${name}_CLIENT_ID or INTEGRATION_${name}_CLIENT_SECRET. Events disables it."
+              continue
+            fi
+
+            # Decode to the exact bytes of the secret. A trailing newline would
+            # give a different hash, and the integration could not log in.
+            hash=$(printf '%s' "$client_secret" | base64 --decode | sha256sum | cut -d' ' -f1)
+            hashes=$(jq -c \
+              --arg id "$(printf '%s' "$client_id" | base64 --decode)" \
+              --arg hash "$hash" \
+              '. + {($id): $hash}' <<< "$hashes")
+            echo "✅ Hashed the secret of integration $name"
+          done
+
+          kubectl create secret generic integration-secret-hashes \
+            --from-literal=hashes.json="$hashes" \
+            --namespace="$NAMESPACE" \
+            --dry-run=client -o yaml > k8s-secrets/integration-secret-hashes.yaml
+          echo "✅ Generated Secret manifest: k8s-secrets/integration-secret-hashes.yaml"
+
       - name: Apply secrets to Kubernetes
         run: |
           echo "✅ Generated manifests:"
