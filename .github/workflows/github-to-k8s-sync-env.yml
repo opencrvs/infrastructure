@@ -329,8 +329,8 @@ jobs:
       # does not go into the cluster.
       #
       # INTEGRATION_NAMES is a comma-separated variable, for example "MOSIP,DHIS2".
-      # For each name, the environment has the secrets INTEGRATION_<NAME>_CLIENT_ID
-      # and INTEGRATION_<NAME>_CLIENT_SECRET.
+      # For each name, the environment has the secrets <NAME>_INTEGRATION_CLIENT_ID
+      # and <NAME>_INTEGRATION_CLIENT_SECRET.
       - name: Hash integration secrets
         if: inputs.namespace_template == 'opencrvs'
         env:
@@ -355,13 +355,13 @@ jobs:
             name=$(echo "$name" | tr -d '[:space:]')
             [ -z "$name" ] && continue
 
-            client_id=$(read_value "INTEGRATION_${name}_CLIENT_ID")
-            client_secret=$(read_value "INTEGRATION_${name}_CLIENT_SECRET")
+            client_id=$(read_value "${name}_INTEGRATION_CLIENT_ID")
+            client_secret=$(read_value "${name}_INTEGRATION_CLIENT_SECRET")
 
             # Without its hash, events disables the integration. So a missing
             # secret stops only this integration, not the sync of every Secret.
             if [ -z "$client_id" ] || [ -z "$client_secret" ]; then
-              echo "::warning::Integration $name has no INTEGRATION_${name}_CLIENT_ID or INTEGRATION_${name}_CLIENT_SECRET. Events disables it."
+              echo "::warning::Integration $name has no ${name}_INTEGRATION_CLIENT_ID or ${name}_INTEGRATION_CLIENT_SECRET. Events disables it."
               continue
             fi
 
