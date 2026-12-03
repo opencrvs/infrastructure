@@ -1,6 +1,6 @@
 {
   "name": "@opencrvs/infrastructure",
-  "version": "1.9.0",
+  "version": "1.9.25",
   "description": "OpenCRVS infrastructure environment setup",
   "os": [
     "darwin",
