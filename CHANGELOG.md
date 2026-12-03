@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.1.4 Release Candidate
+## 2.1.4
 
 ## 2.1.3
 
