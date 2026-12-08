@@ -107,7 +107,7 @@ traefik_chart_version: "41.0.2"
 metrics_server_version: "v0.9.1"
 
 # k9s: https://github.com/derailed/k9s
-k9s_version: "v0.51.0"
+k9s_version: "v0.60.0"
 
 # Kubernetes self-hosted runner (official gha-runner-scale-set with ephemeral runners)
 # Override per environment in environments/<env>/inventory-vars.yml (passed to ansible as --extra-vars)
