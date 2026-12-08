@@ -58,9 +58,9 @@ jobs:
           BACKUP_ENVIRONMENT_MODE: ${{ vars.BACKUP_ENVIRONMENT_MODE || '' }}
         run: |
           if [ "${BACKUP_ENVIRONMENT_MODE}" = "dump" ]; then
-            job_names='["minio-backup","postgres-backup"]'
+            job_names='["rustfs-backup","postgres-backup"]'
           elif [ "${BACKUP_ENVIRONMENT_MODE}" = "differential" ]; then
-            job_names='["minio-backup","postgres-backup-full"]'
+            job_names='["rustfs-backup","postgres-backup-full"]'
           else
             echo "::error::Backup is not configured for this environment. Unsupported backup mode: ${BACKUP_ENVIRONMENT_MODE}"
             exit 1
