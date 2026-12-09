@@ -324,7 +324,7 @@ jobs:
         if: inputs.namespace_template == 'opencrvs-deps'
         env:
           NAMESPACE: opencrvs-deps-${{ inputs.environment }}
-          KEYS_SECRET: backup-server-host-keys
+          KEYS_SECRET: backup-server-known-hosts
           BACKUP_HOST: ${{ vars.BACKUP_HOST }}
           RESTORE_HOST: ${{ vars.RESTORE_HOST }}
           VALUES_FILE: environments/${{ inputs.environment }}/dependencies/values.yaml
