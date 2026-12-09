@@ -321,20 +321,26 @@ jobs:
             echo "ℹ️  Container registry credentials not provided, skipping Docker Registry Secret creation"
           fi
       - name: Pin SSH host keys of the backup server
-        if: inputs.namespace_template == 'opencrvs-deps' && (vars.BACKUP_HOST != '' || vars.RESTORE_HOST != '')
+        if: inputs.namespace_template == 'opencrvs-deps'
         env:
           NAMESPACE: opencrvs-deps-${{ inputs.environment }}
           KEYS_SECRET: backup-server-host-keys
           BACKUP_HOST: ${{ vars.BACKUP_HOST }}
           RESTORE_HOST: ${{ vars.RESTORE_HOST }}
           VALUES_FILE: environments/${{ inputs.environment }}/dependencies/values.yaml
+          OVERRIDE_FILE: environments/${{ inputs.environment }}/dependencies/values.override.yaml
         run: |
           set -euo pipefail
-          [ "$(yq '.backup.enabled or .restore.enabled' "$VALUES_FILE")" = "false" ] && { echo "ℹ️  Backup and restore are disabled in $VALUES_FILE, no backup server host keys to pin"; exit 0; }
           trap 'rm -rf "$work"' EXIT
-
-          hosts=$(printf '%s\n' "$BACKUP_HOST" "$RESTORE_HOST" | sort -u | sed '/^$/d')
           work=$(mktemp -d)
+
+          # Same precedence as in the deployment: values.override.yaml, when it exists, wins over values.yaml
+          values="$VALUES_FILE"; [ -f "$OVERRIDE_FILE" ] && values="$values $OVERRIDE_FILE"
+          yq eval-all '. as $i ireduce ({}; . * $i)' $values > "$work/values.yaml"
+          [ "$(yq '.backup.enabled or .restore.enabled' "$work/values.yaml")" = "false" ] && { echo "ℹ️  Backup and restore are disabled in $values, no backup server host keys to pin"; exit 0; }
+
+          hosts=$({ printf '%s\n' "$BACKUP_HOST" "$RESTORE_HOST"; yq '.backup.host // "", .restore.host // ""' "$work/values.yaml"; } | sort -u | sed '/^$/d')
+          [ -n "$hosts" ] || { echo "ℹ️  No backup server host is set (BACKUP_HOST, RESTORE_HOST, backup.host, restore.host), no host keys to pin"; exit 0; }
 
           for host in $hosts; do
             ssh-keyscan -T 10 -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > "$work/offered.$host" || true
