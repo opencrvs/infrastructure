@@ -1,0 +1,33 @@
+# OpenTelemetry Collector: gateway (Deployment, receives OTLP from the applications) and agent (DaemonSet, reads logs)
+- name: Deploy the OpenTelemetry Collector gateway
+  vars:
+    gateway_overrides:
+      config:
+        receivers:
+          otlp:
+            protocols:
+              http:
+                cors:
+                  allowed_origins: "{{ monitoring_otlp_cors_origins }}"
+  kubernetes.core.helm:
+    name: otel-gateway
+    chart_ref: opentelemetry-collector
+    chart_repo_url: https://open-telemetry.github.io/opentelemetry-helm-charts
+    chart_version: "{{ monitoring_otel_collector_chart_version }}"
+    release_namespace: "{{ monitoring_namespace }}"
+    wait: true
+    timeout: "{{ monitoring_helm_timeout }}"
+    values: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/otel-gateway-values.yaml') | from_yaml
+         | combine(gateway_overrides, recursive=True) }}
+
+- name: Deploy the OpenTelemetry Collector agent
+  kubernetes.core.helm:
+    name: otel-agent
+    chart_ref: opentelemetry-collector
+    chart_repo_url: https://open-telemetry.github.io/opentelemetry-helm-charts
+    chart_version: "{{ monitoring_otel_collector_chart_version }}"
+    release_namespace: "{{ monitoring_namespace }}"
+    wait: true
+    timeout: "{{ monitoring_helm_timeout }}"
+    values: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/otel-agent-values.yaml') | from_yaml }}"

@@ -1,0 +1,43 @@
+# Alertmanager routing. The receiver "default" is completed by tasks/monitoring/prometheus.yml:
+#   monitoring_alert_delivery=smtp           -> e-mail (alert_email, smtp_*)
+#   monitoring_alert_delivery=countryconfig  -> webhook to the alert adapter, which calls countryconfig /email
+# The receiver "watchdog" calls monitoring_watchdog_url when it is set, otherwise it discards the alert.
+global:
+  resolve_timeout: 5m
+
+templates:
+  - /etc/alertmanager/*.tmpl
+
+route:
+  receiver: default
+  # '...' = one notification per alert, like one ElastAlert e-mail per Kibana alert
+  group_by: ['...']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  routes:
+    # Heartbeat: always firing, proves that Prometheus -> Alertmanager works
+    - receiver: watchdog
+      matchers:
+        - alertname = "Watchdog"
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
+    # Events: tell at once, a login or a restart notice does not need to wait for other alerts
+    - receiver: default
+      matchers:
+        - alertname =~ "SuccessfulSSHLogin|RebootRequired"
+      group_wait: 0s
+      repeat_interval: 24h
+
+inhibit_rules:
+  # A node that is down also has a full disk, a missing data partition and failed targets: only tell about the node
+  - source_matchers:
+      - alertname = "KubernetesNodeNotReady"
+    target_matchers:
+      - alertname =~ "DataPartition.*|RootFilesystem.*|CPUUnderHeavyLoad|MonitoringTargetDown"
+    equal: [instance]
+
+receivers:
+  - name: default
+  - name: watchdog

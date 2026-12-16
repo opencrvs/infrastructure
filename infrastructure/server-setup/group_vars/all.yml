@@ -127,3 +127,71 @@ arc_scale_set_runner_resources: {}
 pgbackrest_version: "2.60.1"
 
 pluto_version: "5.24.6"
+
+# ---------------------------------------------------------------------------------------------------
+# Monitoring stack (monitoring.yml): OpenTelemetry Collector, Prometheus, Alertmanager, Loki, Jaeger, Grafana
+# Guide: docs/monitoring/README.md. Override them like the other variables of the environment.
+# ---------------------------------------------------------------------------------------------------
+monitoring_namespace: monitoring
+
+# Helm chart versions (Helm 3). Application versions are the defaults of the charts:
+# Prometheus 3.17, Alertmanager 0.35, Loki 3.7, Jaeger 2.23, OpenTelemetry Collector 0.167, Grafana 13.4
+monitoring_prometheus_chart_version: "31.3.0"
+monitoring_jaeger_chart_version: "4.21.0"
+monitoring_otel_collector_chart_version: "0.185.0"
+# The OSS charts of Loki and Grafana moved from grafana.github.io/helm-charts (now only for the enterprise products,
+# the Grafana chart there is deprecated) to the community repository.
+monitoring_grafana_charts_repo_url: "https://grafana-community.github.io/helm-charts"
+monitoring_loki_chart_version: "22.1.1"
+monitoring_grafana_chart_version: "15.1.0"
+monitoring_helm_timeout: "10m"
+
+# Kubeconfig used on the master to talk to the cluster
+monitoring_kubeconfig: "/home/{{ provisioning_user }}/.kube/config"
+
+# Name used in alert subjects and links, usually the domain of the environment, e.g. farajaland.opencrvs.org
+monitoring_domain: ""
+
+# Alert delivery:
+#   smtp:          Alertmanager sends e-mail itself. Uses alert_email and smtp_* (the settings of login-alert.conf)
+#   countryconfig: Alertmanager calls an adapter that posts {subject, html, from, to} to the countryconfig /email
+#                  endpoint, the same as NOTIFICATION_TYPE=post2 of ElastAlert did. Needs monitoring_countryconfig_email_url
+monitoring_alert_delivery: smtp
+monitoring_countryconfig_email_url: ""
+monitoring_alert_repeat_interval: 12h
+# Optional heartbeat: Alertmanager calls this URL every few minutes with the always-firing Watchdog alert
+# (healthchecks.io, Uptime Kuma, ...). Leave empty to disable.
+monitoring_watchdog_url: ""
+
+# Grafana: admin password is required (set it in an ansible-vault encrypted file). The host name is optional,
+# when set a Traefik Ingress is created, for example grafana.farajaland.opencrvs.org
+monitoring_grafana_admin_password: ""
+monitoring_grafana_host: ""
+monitoring_grafana_ingress_class: traefik
+monitoring_grafana_ingress_tls_secret: ""
+# URL of the runbook, linked from alert e-mails
+monitoring_runbook_url: "https://github.com/opencrvs/infrastructure/blob/develop/docs/monitoring/runbook.md"
+
+# Retention and volume sizes
+monitoring_prometheus_retention: 30d
+monitoring_prometheus_storage_size: 20Gi
+monitoring_loki_retention: 744h
+monitoring_loki_storage_size: 30Gi
+monitoring_jaeger_trace_ttl: 168h
+monitoring_jaeger_storage_size: 10Gi
+monitoring_alertmanager_storage_size: 1Gi
+monitoring_grafana_storage_size: 2Gi
+
+# Where monitoring data is stored. Logs and traces can contain personal data, so use the encrypted partition.
+#   monitoring_storage_class:   StorageClass for all volumes ("" = default StorageClass of the cluster)
+#   monitoring_host_path_base:  when set, volumes are hostPath PersistentVolumes below this directory, pinned to
+#                               monitoring_storage_node (for example /data/monitoring on the master)
+monitoring_storage_class: ""
+monitoring_host_path_base: ""
+monitoring_storage_node: ""
+
+# Origins allowed to send OTLP over HTTP from a browser (OpenTelemetry JS SDK), for example ["https://client.example.org"]
+monitoring_otlp_cors_origins: []
+
+# Proof of concept only: run Mailpit as SMTP server that catches all alerts, see docs/monitoring/README.md
+monitoring_mailpit_enabled: false

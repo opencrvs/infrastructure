@@ -1,0 +1,148 @@
+# OpenTelemetry Collector "agent": one pod per node. Replaces filebeat.
+#   - container logs from /var/log/pods (all namespaces)  -> Loki
+#   - /var/log/auth.log of the node (SSH logins, sudo)    -> Loki, label service_name="host-auth"
+#   - /var/log/syslog of the node ("restart required")    -> Loki, label service_name="host-syslog"
+#
+# The agent runs as root because container and auth logs are root-owned files on the node. It mounts
+# /var/log read-only and has no network ports, it only sends to Loki.
+fullnameOverride: otel-agent
+mode: daemonset
+
+image:
+  repository: otel/opentelemetry-collector-k8s
+
+presets:
+  logsCollection:
+    enabled: true
+    includeCollectorLogs: false
+    storeCheckpoints: true
+  # Adds k8s.namespace.name, k8s.pod.name, k8s.container.name, k8s.node.name, service.name, ... to every record
+  kubernetesAttributes:
+    enabled: true
+
+securityContext:
+  runAsUser: 0
+  runAsGroup: 0
+
+tolerations:
+  - operator: Exists
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 500m
+    memory: 384Mi
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8888"
+
+extraEnvs:
+  - name: K8S_NODE_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: spec.nodeName
+
+extraVolumes:
+  - name: host-var-log
+    hostPath:
+      path: /var/log
+extraVolumeMounts:
+  - name: host-var-log
+    mountPath: /host/var/log
+    readOnly: true
+
+ports:
+  otlp: {enabled: false}
+  otlp-http: {enabled: false}
+  jaeger-compact: {enabled: false}
+  jaeger-thrift: {enabled: false}
+  jaeger-grpc: {enabled: false}
+  zipkin: {enabled: false}
+  metrics: {enabled: true}
+
+config:
+  receivers:
+    otlp: null
+    jaeger: null
+    zipkin: null
+    prometheus: null
+    filelog/auth:
+      include: [/host/var/log/auth.log]
+      start_at: end
+    filelog/syslog:
+      include: [/host/var/log/syslog]
+      start_at: end
+
+  processors:
+    batch:
+      timeout: 5s
+      send_batch_size: 512
+    memory_limiter:
+      check_interval: 5s
+      limit_percentage: 80
+      spike_limit_percentage: 25
+
+    # Application logs are JSON (pino). Parse them like filebeat did: level, trace_id and span_id.
+    transform/app-logs:
+      error_mode: ignore
+      log_statements:
+        - context: log
+          statements:
+            - set(log.cache, ParseJSON(log.body)) where IsString(log.body) and IsMatch(log.body, "^\\s*\\{")
+            # pino numeric levels: 10 trace, 20 debug, 30 info, 40 warn, 50 error, 60 fatal
+            - set(log.severity_number, SEVERITY_NUMBER_TRACE) where log.cache["level"] == 10
+            - set(log.severity_number, SEVERITY_NUMBER_DEBUG) where log.cache["level"] == 20
+            - set(log.severity_number, SEVERITY_NUMBER_INFO) where log.cache["level"] == 30
+            - set(log.severity_number, SEVERITY_NUMBER_WARN) where log.cache["level"] == 40
+            - set(log.severity_number, SEVERITY_NUMBER_ERROR) where log.cache["level"] == 50
+            - set(log.severity_number, SEVERITY_NUMBER_FATAL) where log.cache["level"] == 60
+            - set(log.severity_text, "error") where log.cache["level"] == 50
+            - set(log.severity_text, "warn") where log.cache["level"] == 40
+            - set(log.severity_text, "info") where log.cache["level"] == 30
+            - set(log.severity_text, "debug") where log.cache["level"] == 20
+            - set(log.trace_id.string, log.cache["trace_id"]) where IsString(log.cache["trace_id"])
+            - set(log.span_id.string, log.cache["span_id"]) where IsString(log.cache["span_id"])
+
+    # Host log lines are not container logs: label them with a fixed service name and the node
+    resource/auth:
+      attributes:
+        - key: service.name
+          value: host-auth
+          action: upsert
+        - key: k8s.node.name
+          value: ${env:K8S_NODE_NAME}
+          action: upsert
+    resource/syslog:
+      attributes:
+        - key: service.name
+          value: host-syslog
+          action: upsert
+        - key: k8s.node.name
+          value: ${env:K8S_NODE_NAME}
+          action: upsert
+
+  exporters:
+    otlphttp/loki:
+      endpoint: http://loki:3100/otlp
+      tls:
+        insecure: true
+
+  service:
+    pipelines:
+      traces: null
+      metrics: null
+      logs:
+        receivers: [filelog]
+        processors: [memory_limiter, k8sattributes, transform/app-logs, batch]
+        exporters: [otlphttp/loki]
+      logs/auth:
+        receivers: [filelog/auth]
+        processors: [memory_limiter, resource/auth, batch]
+        exporters: [otlphttp/loki]
+      logs/syslog:
+        receivers: [filelog/syslog]
+        processors: [memory_limiter, resource/syslog, batch]
+        exporters: [otlphttp/loki]

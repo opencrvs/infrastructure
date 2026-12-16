@@ -1,0 +1,77 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# Deploys the monitoring stack into the namespace "monitoring" of the Kubernetes cluster:
+#
+#   OpenTelemetry Collector (gateway + agent) -> Prometheus + Alertmanager, Loki, Jaeger -> Grafana
+#
+# Run it after k8s.yml (needs the cluster, Helm 3 and the kubeconfig of the provisioning user):
+#
+#   ansible-playbook -i <inventory> monitoring.yml -e @<extra-vars>.yml
+#
+# Tags (everything runs when no tag is given):
+#   monitoring-alerts      only alert rules and Alertmanager routing. Use this after adding or changing an alert.
+#   monitoring-dashboards  only Grafana dashboards
+#   monitoring-verify      only the checks at the end
+#
+# Guide: docs/monitoring/README.md, adding alerts: docs/monitoring/adding-alerts.md, runbook: docs/monitoring/runbook.md
+- name: Deploy monitoring stack
+  hosts: master
+  gather_facts: false
+  tags: monitoring
+  module_defaults:
+    kubernetes.core.k8s:
+      kubeconfig: "{{ monitoring_kubeconfig }}"
+    kubernetes.core.k8s_info:
+      kubeconfig: "{{ monitoring_kubeconfig }}"
+    kubernetes.core.helm:
+      kubeconfig: "{{ monitoring_kubeconfig }}"
+      binary_path: "{{ monitoring_helm_binary | default(omit) }}"
+    kubernetes.core.helm_info:
+      kubeconfig: "{{ monitoring_kubeconfig }}"
+  tasks:
+    - name: Check variables, namespace and storage
+      ansible.builtin.import_tasks: tasks/monitoring/prerequisites.yml
+      tags: [monitoring-alerts, monitoring-dashboards, monitoring-verify, always]
+
+    - name: Create volumes
+      ansible.builtin.import_tasks: tasks/monitoring/storage.yml
+
+    - name: Create alert rule ConfigMaps
+      ansible.builtin.import_tasks: tasks/monitoring/rules.yml
+      tags: monitoring-alerts
+
+    - name: Install mailpit (proof of concept SMTP catcher)
+      ansible.builtin.import_tasks: tasks/monitoring/mailpit.yml
+      when: monitoring_mailpit_enabled | bool
+
+    - name: Install the alert adapter (Alertmanager to countryconfig /email)
+      ansible.builtin.import_tasks: tasks/monitoring/alert-adapter.yml
+      when: monitoring_alert_delivery == 'countryconfig'
+
+    - name: Install Prometheus, Alertmanager, kube-state-metrics and node-exporter
+      ansible.builtin.import_tasks: tasks/monitoring/prometheus.yml
+      tags: monitoring-alerts
+
+    - name: Install Loki
+      ansible.builtin.import_tasks: tasks/monitoring/loki.yml
+
+    - name: Install Jaeger
+      ansible.builtin.import_tasks: tasks/monitoring/jaeger.yml
+
+    - name: Install the OpenTelemetry Collectors
+      ansible.builtin.import_tasks: tasks/monitoring/otel.yml
+
+    - name: Install Grafana and the dashboards
+      ansible.builtin.import_tasks: tasks/monitoring/grafana.yml
+      tags: monitoring-dashboards
+
+    - name: Verify the stack
+      ansible.builtin.import_tasks: tasks/monitoring/verify.yml
+      tags: monitoring-verify

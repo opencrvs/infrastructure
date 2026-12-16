@@ -1,0 +1,113 @@
+# Host metric alerts, ported from the Kibana "metrics.alert.inventory.threshold" rules:
+#   - "CPU under heavy load"                      -> CPUUnderHeavyLoad
+#   - "Available disk space in root file system"  -> RootFilesystemSpaceLow / RootFilesystemSpaceCritical / RootFilesystemNoData
+#   - "Low on available disk space in data partition" -> DataPartitionSpaceLow / DataPartitionSpaceCritical / DataPartitionNoData
+#
+# Metrics come from node_exporter (one pod per node). Used % is calculated the same way as `df`
+# (used / (used + available)), which is what the previous Metricbeat `system.filesystem.used.pct` reported.
+groups:
+  - name: opencrvs-host
+    interval: 30s
+    rules:
+      - alert: CPUUnderHeavyLoad
+        # Kibana: average CPU > 70 % over 1 minute, evaluated every minute
+        expr: |
+          (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[1m]))) * 100 > 70
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU under heavy load on {{ $labels.instance }}"
+          description: "Average CPU usage of {{ $labels.instance }} is {{ $value | printf \"%.0f\" }}% (threshold 70%) over the last minute."
+          runbook: "cpu-under-heavy-load"
+
+      # ---- root file system (mount point "/") ------------------------------------------------------
+      - alert: RootFilesystemSpaceLow
+        # Kibana warning threshold: 50 %
+        expr: |
+          (1 - node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+               / (node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+                  - node_filesystem_free_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+                  + node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"})) >= 0.5
+          < 0.7
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Root file system on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
+          description: "The root file system (/) on {{ $labels.instance }} is {{ $value | humanizePercentage }} full. Warning threshold is 50%."
+          runbook: "disk-space"
+
+      - alert: RootFilesystemSpaceCritical
+        # Kibana alert threshold: 70 %
+        expr: |
+          (1 - node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+               / (node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+                  - node_filesystem_free_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+                  + node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"})) >= 0.7
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Root file system on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
+          description: "The root file system (/) on {{ $labels.instance }} is {{ $value | humanizePercentage }} full. Alert threshold is 70%."
+          runbook: "disk-space"
+
+      - alert: RootFilesystemNoData
+        # Kibana: alertOnNoData: true. Fires for a node that reports metrics but no root file system.
+        expr: |
+          count by (instance) (node_uname_info)
+            unless
+          count by (instance) (node_filesystem_size_bytes{mountpoint="/"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No root file system metrics from {{ $labels.instance }}"
+          description: "node_exporter on {{ $labels.instance }} is up but reports no file system for mount point /."
+          runbook: "monitoring-no-data"
+
+      # ---- data partition (mount point "/data", the encrypted partition with citizens data) --------
+      - alert: DataPartitionSpaceLow
+        expr: |
+          (1 - node_filesystem_avail_bytes{mountpoint="/data"}
+               / (node_filesystem_size_bytes{mountpoint="/data"}
+                  - node_filesystem_free_bytes{mountpoint="/data"}
+                  + node_filesystem_avail_bytes{mountpoint="/data"})) >= 0.5
+          < 0.7
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Data partition on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
+          description: "The data partition (/data) on {{ $labels.instance }} is {{ $value | humanizePercentage }} full. Warning threshold is 50%."
+          runbook: "disk-space"
+
+      - alert: DataPartitionSpaceCritical
+        expr: |
+          (1 - node_filesystem_avail_bytes{mountpoint="/data"}
+               / (node_filesystem_size_bytes{mountpoint="/data"}
+                  - node_filesystem_free_bytes{mountpoint="/data"}
+                  + node_filesystem_avail_bytes{mountpoint="/data"})) >= 0.7
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Data partition on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
+          description: "The data partition (/data) on {{ $labels.instance }} is {{ $value | humanizePercentage }} full. Alert threshold is 70%."
+          runbook: "disk-space"
+
+      - alert: DataPartitionNoData
+        # Kibana: alertOnNoData: true. A node that is up but has no /data mount usually means the
+        # encrypted partition is not unlocked/mounted, which is serious on its own.
+        expr: |
+          count by (instance) (node_uname_info)
+            unless
+          count by (instance) (node_filesystem_size_bytes{mountpoint="/data"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Data partition (/data) is missing on {{ $labels.instance }}"
+          description: "node_exporter on {{ $labels.instance }} is up but /data is not mounted. The encrypted data partition may be locked."
+          runbook: "data-partition-missing"

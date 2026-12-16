@@ -1,0 +1,70 @@
+# Grafana (chart grafana/grafana) with data sources and dashboards provisioned from files
+- name: Create the Grafana admin Secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: grafana-admin
+        namespace: "{{ monitoring_namespace }}"
+      type: Opaque
+      stringData:
+        admin-user: admin
+        admin-password: "{{ monitoring_grafana_admin_password }}"
+  no_log: true
+
+# Every file of files/monitoring/dashboards (and environments/<env>/monitoring/dashboards) becomes one ConfigMap.
+# The Grafana sidecar watches the label grafana_dashboard.
+- name: Create dashboard ConfigMaps
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: "dashboard-{{ item | basename | regex_replace('\\.json$', '') | lower | regex_replace('[^a-z0-9-]', '-') }}"
+        namespace: "{{ monitoring_namespace }}"
+        labels:
+          grafana_dashboard: "1"
+        annotations:
+          grafana_folder: OpenCRVS
+      # Ansible does not template dictionary keys, so the dictionary is built in one expression
+      data: "{{ {item | basename: lookup('ansible.builtin.file', item)} }}"
+  loop: >-
+    {{ (query('ansible.builtin.fileglob', playbook_dir ~ '/files/monitoring/dashboards/*.json')
+        + query('ansible.builtin.fileglob', monitoring_env_dir ~ '/dashboards/*.json')) | sort }}
+  loop_control:
+    label: "{{ item | basename }}"
+
+- name: Deploy Grafana
+  vars:
+    grafana_ingress_host: "{{ monitoring_grafana_host }}"
+    grafana_overrides:
+      persistence: >-
+        {{ {'enabled': true, 'size': monitoring_grafana_storage_size,
+            'existingClaim': 'monitoring-grafana' if monitoring_host_path_base | length > 0 else ''}
+           | combine(monitoring_scname_values) }}
+      grafana.ini:
+        server:
+          root_url: "{{ ('https://' ~ monitoring_grafana_host ~ '/') if monitoring_grafana_host | length > 0 else '%(protocol)s://%(domain)s:%(http_port)s/' }}"
+        security:
+          cookie_secure: "{{ monitoring_grafana_host | length > 0 }}"
+      ingress:
+        enabled: "{{ monitoring_grafana_host | length > 0 }}"
+        ingressClassName: "{{ monitoring_grafana_ingress_class }}"
+        hosts: "{{ [monitoring_grafana_host] if monitoring_grafana_host | length > 0 else [] }}"
+        tls: >-
+          {{ [{'secretName': monitoring_grafana_ingress_tls_secret, 'hosts': [monitoring_grafana_host]}]
+             if monitoring_grafana_host | length > 0 and monitoring_grafana_ingress_tls_secret | length > 0 else [] }}
+  kubernetes.core.helm:
+    name: grafana
+    chart_ref: grafana
+    chart_repo_url: "{{ monitoring_grafana_charts_repo_url }}"
+    chart_version: "{{ monitoring_grafana_chart_version }}"
+    release_namespace: "{{ monitoring_namespace }}"
+    wait: true
+    timeout: "{{ monitoring_helm_timeout }}"
+    values: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/grafana-values.yaml') | from_yaml
+         | combine(grafana_overrides, recursive=True) }}

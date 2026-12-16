@@ -1,0 +1,50 @@
+# Alert rules are plain files, loaded into two ConfigMaps that Prometheus and the Loki ruler watch:
+#
+#   files/monitoring/rules/prometheus/*.yaml                       default rules (PromQL), part of this repository
+#   files/monitoring/rules/loki/*.yaml                             default rules (LogQL)
+#   environments/<kube_cluster_env>/monitoring/rules/prometheus/   rules of one environment (optional)
+#   environments/<kube_cluster_env>/monitoring/rules/loki/         rules of one environment (optional)
+#
+# A file of an environment with the same name as a default file replaces it. Changes are picked up by Prometheus and
+# Loki without a restart. See docs/monitoring/adding-alerts.md.
+- name: Collect Prometheus rule files
+  ansible.builtin.set_fact:
+    monitoring_prometheus_rule_files: >-
+      {{ monitoring_prometheus_rule_files | default({}) | combine({item | basename: lookup('ansible.builtin.file', item)}) }}
+  loop: >-
+    {{ (query('ansible.builtin.fileglob', monitoring_default_rules_dir ~ '/prometheus/*.yaml')
+        + query('ansible.builtin.fileglob', monitoring_env_rules_dir ~ '/prometheus/*.yaml')) | sort }}
+  loop_control:
+    label: "{{ item | basename }}"
+
+- name: Collect Loki rule files
+  ansible.builtin.set_fact:
+    monitoring_loki_rule_files: >-
+      {{ monitoring_loki_rule_files | default({}) | combine({item | basename: lookup('ansible.builtin.file', item)}) }}
+  loop: >-
+    {{ (query('ansible.builtin.fileglob', monitoring_default_rules_dir ~ '/loki/*.yaml')
+        + query('ansible.builtin.fileglob', monitoring_env_rules_dir ~ '/loki/*.yaml')) | sort }}
+  loop_control:
+    label: "{{ item | basename }}"
+
+- name: Create ConfigMap prometheus-alert-rules
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: prometheus-alert-rules
+        namespace: "{{ monitoring_namespace }}"
+      data: "{{ monitoring_prometheus_rule_files }}"
+
+- name: Create ConfigMap loki-alert-rules
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: loki-alert-rules
+        namespace: "{{ monitoring_namespace }}"
+      data: "{{ monitoring_loki_rule_files }}"

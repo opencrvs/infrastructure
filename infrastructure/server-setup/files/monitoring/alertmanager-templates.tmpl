@@ -1,0 +1,18 @@
+{{/* E-mail templates of Alertmanager. @@GRAFANA_FOOTER@@ and @@RUNBOOK_URL@@ are replaced by Ansible. */}}
+
+{{ define "opencrvs.subject" -}}
+{{ .CommonLabels.domain }}: {{ .Status | toUpper }}: {{ if .CommonAnnotations.summary }}{{ .CommonAnnotations.summary }}{{ else }}{{ .GroupLabels.alertname }}{{ end }}{{ if gt (len .Alerts) 1 }} ({{ len .Alerts }} alerts){{ end }} 🚨
+{{- end }}
+
+{{ define "opencrvs.alert.html" -}}
+<p><b>{{ .Labels.alertname }}</b> [{{ .Labels.severity }}]<br>
+{{ if .Annotations.description }}{{ .Annotations.description }}{{ else }}{{ .Annotations.summary }}{{ end }}<br>
+<small>{{ range $k, $v := .Labels }}{{ if and (ne $k "alertname") (ne $k "severity") (ne $k "domain") (ne $k "environment") }}{{ $k }}={{ $v }} {{ end }}{{ end }}</small>
+{{ if .Annotations.runbook }}<br><a href="@@RUNBOOK_URL@@#{{ .Annotations.runbook }}">Runbook</a>{{ end }}</p>
+{{- end }}
+
+{{ define "opencrvs.html" -}}
+{{ range .Alerts.Firing }}{{ template "opencrvs.alert.html" . }}{{ end }}
+{{ if .Alerts.Resolved }}<p><b>Resolved</b></p>{{ range .Alerts.Resolved }}{{ template "opencrvs.alert.html" . }}{{ end }}{{ end }}
+@@GRAFANA_FOOTER@@
+{{- end }}

@@ -1,0 +1,101 @@
+# Volumes of the monitoring stack.
+#
+# Default: the charts create their own PersistentVolumeClaims (monitoring_storage_class, "" = cluster default).
+# With monitoring_host_path_base (for example /data/monitoring, on the encrypted partition) every volume is a hostPath
+# PersistentVolume pinned to monitoring_storage_node and pre-bound to its claim.
+#
+- name: Create StorageClass for hostPath volumes
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: storage.k8s.io/v1
+      kind: StorageClass
+      metadata:
+        name: monitoring-hostpath
+      provisioner: kubernetes.io/no-provisioner
+      volumeBindingMode: WaitForFirstConsumer
+      reclaimPolicy: Retain
+  when: monitoring_host_path_base | length > 0
+
+- name: Create hostPath PersistentVolumes and claims
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('ansible.builtin.template', 'monitoring/hostpath-volume.yaml.j2') | from_yaml_all | list }}"
+  loop: "{{ monitoring_volumes }}"
+  loop_control:
+    label: "{{ item.claim }}"
+  when: monitoring_host_path_base | length > 0
+
+# hostPath directories are created as root, the pods run as unprivileged users. A short Job on the storage node
+# gives every directory to the user of its pod.
+- name: Remove the previous permissions Job
+  kubernetes.core.k8s:
+    state: absent
+    api_version: batch/v1
+    kind: Job
+    name: monitoring-fix-permissions
+    namespace: "{{ monitoring_namespace }}"
+    wait: true
+  when: monitoring_host_path_base | length > 0
+
+- name: Set owners of the hostPath directories
+  kubernetes.core.k8s:
+    state: present
+    wait: true
+    wait_timeout: 180
+    wait_condition:
+      type: Complete
+      status: "True"
+    definition:
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: monitoring-fix-permissions
+        namespace: "{{ monitoring_namespace }}"
+      spec:
+        ttlSecondsAfterFinished: 600
+        backoffLimit: 2
+        template:
+          spec:
+            restartPolicy: Never
+            nodeSelector:
+              kubernetes.io/hostname: "{{ monitoring_storage_node }}"
+            tolerations:
+              - operator: Exists
+            containers:
+              - name: chown
+                image: busybox:1.37.0
+                command:
+                  - sh
+                  - -c
+                  - |
+                    set -e
+                    {% for v in monitoring_volumes %}
+                    mkdir -p /host/{{ v.path }} && chown -R {{ v.uid }}:{{ v.uid }} /host/{{ v.path }} && chmod 750 /host/{{ v.path }}
+                    {% endfor %}
+                volumeMounts:
+                  - name: host
+                    mountPath: /host
+            volumes:
+              - name: host
+                hostPath:
+                  path: "{{ monitoring_host_path_base }}"
+                  type: DirectoryOrCreate
+  when: monitoring_host_path_base | length > 0
+
+# The Jaeger chart has no volumeClaimTemplate, so the claim for the trace database is created here
+- name: Create the Jaeger trace volume claim
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: jaeger-badger
+        namespace: "{{ monitoring_namespace }}"
+      # storageClassName is left out when no class is configured: the cluster fills in its default class, and
+      # setting it back to null on the next run would fail (the field of a PVC cannot be changed)
+      spec: >-
+        {{ {'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': monitoring_jaeger_storage_size}}}
+           | combine({'storageClassName': monitoring_effective_storage_class} if monitoring_effective_storage_class else {}) }}
+  when: monitoring_host_path_base | length == 0

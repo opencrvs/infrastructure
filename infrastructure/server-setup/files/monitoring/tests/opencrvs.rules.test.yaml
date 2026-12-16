@@ -1,0 +1,163 @@
+# Unit tests for the Prometheus alert rules. Run with:  files/monitoring/run-rule-tests.sh
+# Each test feeds synthetic series to the rules and checks which alerts fire.
+rule_files:
+  - ../rules/prometheus/opencrvs-host.rules.yaml
+  - ../rules/prometheus/opencrvs-backup.rules.yaml
+  - ../rules/prometheus/opencrvs-services.rules.yaml
+  - ../rules/prometheus/monitoring-meta.rules.yaml
+
+evaluation_interval: 30s
+
+tests:
+  # ---------------------------------------------------------------- CPU
+  - name: CPU above 70 percent fires, below does not
+    interval: 15s
+    input_series:
+      # 100 % busy node: idle counter does not move
+      - series: 'node_cpu_seconds_total{instance="busy", mode="idle"}'
+        values: '0+0x40'
+      # 80 % idle node
+      - series: 'node_cpu_seconds_total{instance="quiet", mode="idle"}'
+        values: '0+12x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CPUUnderHeavyLoad
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: busy}
+            exp_annotations:
+              summary: "CPU under heavy load on busy"
+              description: "Average CPU usage of busy is 100% (threshold 70%) over the last minute."
+              runbook: "cpu-under-heavy-load"
+
+  # ---------------------------------------------------------------- disks
+  - name: Root file system warning at 50 percent, critical at 70 percent
+    interval: 1m
+    input_series:
+      # 1000 bytes, 600 available -> 40 % used (no alert)
+      - series: 'node_filesystem_size_bytes{instance="a", mountpoint="/", fstype="ext4"}'
+        values: '1000x20'
+      - series: 'node_filesystem_free_bytes{instance="a", mountpoint="/", fstype="ext4"}'
+        values: '600x20'
+      - series: 'node_filesystem_avail_bytes{instance="a", mountpoint="/", fstype="ext4"}'
+        values: '600x20'
+      # 55 % used -> warning
+      - series: 'node_filesystem_size_bytes{instance="b", mountpoint="/", fstype="ext4"}'
+        values: '1000x20'
+      - series: 'node_filesystem_free_bytes{instance="b", mountpoint="/", fstype="ext4"}'
+        values: '450x20'
+      - series: 'node_filesystem_avail_bytes{instance="b", mountpoint="/", fstype="ext4"}'
+        values: '450x20'
+      # 75 % used -> critical only (warning is limited to 50..70 %)
+      - series: 'node_filesystem_size_bytes{instance="c", mountpoint="/", fstype="ext4"}'
+        values: '1000x20'
+      - series: 'node_filesystem_free_bytes{instance="c", mountpoint="/", fstype="ext4"}'
+        values: '250x20'
+      - series: 'node_filesystem_avail_bytes{instance="c", mountpoint="/", fstype="ext4"}'
+        values: '250x20'
+      - series: 'node_uname_info{instance="a"}'
+        values: '1x20'
+      - series: 'node_uname_info{instance="b"}'
+        values: '1x20'
+      - series: 'node_uname_info{instance="c"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RootFilesystemSpaceLow
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: b, mountpoint: "/", fstype: ext4}
+            exp_annotations:
+              summary: "Root file system on b is 55% full"
+              description: "The root file system (/) on b is 55% full. Warning threshold is 50%."
+              runbook: "disk-space"
+      - eval_time: 10m
+        alertname: RootFilesystemSpaceCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: c, mountpoint: "/", fstype: ext4}
+            exp_annotations:
+              summary: "Root file system on c is 75% full"
+              description: "The root file system (/) on c is 75% full. Alert threshold is 70%."
+              runbook: "disk-space"
+
+  - name: Data partition critical at 70 percent and missing partition
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{instance="a", mountpoint="/data", fstype="ext4"}'
+        values: '1000x30'
+      - series: 'node_filesystem_free_bytes{instance="a", mountpoint="/data", fstype="ext4"}'
+        values: '300x30'
+      - series: 'node_filesystem_avail_bytes{instance="a", mountpoint="/data", fstype="ext4"}'
+        values: '300x30'
+      - series: 'node_uname_info{instance="a"}'
+        values: '1x30'
+      # node b is up but has no /data mount (encrypted partition locked)
+      - series: 'node_uname_info{instance="b"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DataPartitionSpaceCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: a, mountpoint: /data, fstype: ext4}
+            exp_annotations:
+              summary: "Data partition on a is 70% full"
+              description: "The data partition (/data) on a is 70% full. Alert threshold is 70%."
+              runbook: "disk-space"
+      - eval_time: 15m
+        alertname: DataPartitionNoData
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: b}
+            exp_annotations:
+              summary: "Data partition (/data) is missing on b"
+              description: "node_exporter on b is up but /data is not mounted. The encrypted data partition may be locked."
+              runbook: "data-partition-missing"
+
+  # ---------------------------------------------------------------- backup / restore
+  - name: Failed backup and restore jobs
+    interval: 1m
+    input_series:
+      - series: 'kube_job_status_failed{namespace="opencrvs-deps-prod", job_name="postgres-backup-29000000"}'
+        values: '1x10'
+      - series: 'kube_job_status_failed{namespace="opencrvs-deps-prod", job_name="rustfs-backup-29000001"}'
+        values: '0x10'
+      - series: 'kube_pod_container_status_waiting_reason{namespace="opencrvs-deps-prod", pod="postgres-restore-abcde", container="restore", reason="CrashLoopBackOff"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BackupJobFailed
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: opencrvs-deps-prod, job_name: postgres-backup-29000000, name: postgres-backup-29000000}
+            exp_annotations:
+              summary: "Backup job postgres-backup-29000000 failed"
+              description: "Backup postgres-backup-29000000 in namespace opencrvs-deps-prod failed or cannot start. Check the logs of the pod and the state of the backup server."
+              runbook: "backup-job-failed"
+      - eval_time: 5m
+        alertname: RestoreJobFailed
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: opencrvs-deps-prod, pod: postgres-restore-abcde, container: restore, reason: CrashLoopBackOff, name: postgres-restore-abcde}
+            exp_annotations:
+              summary: "Restore job postgres-restore-abcde failed"
+              description: "Restore postgres-restore-abcde in namespace opencrvs-deps-prod failed or cannot start. Check the logs of the pod."
+              runbook: "restore-job-failed"
+
+  # ---------------------------------------------------------------- services
+  - name: Error in service
+    interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="gateway", status_code="STATUS_CODE_ERROR", span_kind="SPAN_KIND_SERVER"}'
+        values: '0 0 0 0 0 3 3 3 3 3 3 3'
+      - series: 'traces_span_metrics_calls_total{service_name="gateway", status_code="STATUS_CODE_UNSET", span_kind="SPAN_KIND_SERVER"}'
+        values: '0+100x11'
+      - series: 'traces_span_metrics_calls_total{service_name="workflow", status_code="STATUS_CODE_ERROR", span_kind="SPAN_KIND_CLIENT"}'
+        values: '0 0 0 0 0 9 9 9 9 9 9 9'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ErrorInService
+        exp_alerts:
+          - exp_labels: {severity: warning, service_name: gateway}
+            exp_annotations:
+              summary: "Errors in service gateway"
+              description: "Service gateway reported 3 failed requests in the last 5 minutes."
+              runbook: "error-in-service"
+      # errors age out of the 5 minute window
+      - eval_time: 11m
+        alertname: ErrorInService
+        exp_alerts: []

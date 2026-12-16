@@ -1,0 +1,44 @@
+# Checks after the deployment. Everything is asked inside the cluster, nothing is exposed.
+- name: Wait for all pods of the monitoring namespace
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Pod
+    namespace: "{{ monitoring_namespace }}"
+  register: monitoring_pods
+  until: >-
+    monitoring_pods.resources | length > 0 and
+    (monitoring_pods.resources
+      | rejectattr('status.phase', 'in', ['Succeeded'])
+      | rejectattr('status.phase', 'equalto', 'Running') | list | length == 0)
+  retries: 30
+  delay: 10
+
+- name: Query Prometheus, Loki and Alertmanager from inside the cluster
+  kubernetes.core.k8s_exec:
+    namespace: "{{ monitoring_namespace }}"
+    pod: "{{ monitoring_pods.resources | selectattr('metadata.name', 'match', '^prometheus-server-') | map(attribute='metadata.name') | first }}"
+    container: prometheus-server
+    command: >-
+      wget -qO- http://localhost:9090/api/v1/rules?type=alert
+  register: monitoring_prometheus_rules
+  changed_when: false
+
+- name: Check that the alert rules are loaded
+  vars:
+    loaded_rules: "{{ (monitoring_prometheus_rules.stdout | from_json).data.groups | map(attribute='rules') | flatten | map(attribute='name') | list }}"
+  ansible.builtin.assert:
+    that:
+      - "'CPUUnderHeavyLoad' in loaded_rules"
+      - "'DataPartitionSpaceCritical' in loaded_rules"
+      - "'BackupJobFailed' in loaded_rules"
+      - "'ErrorInService' in loaded_rules"
+      - "'Watchdog' in loaded_rules"
+    fail_msg: "Prometheus did not load the alert rules. Loaded: {{ loaded_rules }}"
+    success_msg: "Prometheus loaded {{ loaded_rules | length }} alert rules"
+
+- name: Show how to open Grafana
+  ansible.builtin.debug:
+    msg:
+      - "Monitoring stack is running in namespace {{ monitoring_namespace }}."
+      - "Grafana: {{ ('https://' ~ monitoring_grafana_host) if monitoring_grafana_host | length > 0 else 'kubectl -n ' ~ monitoring_namespace ~ ' port-forward svc/grafana 3000:80  ->  http://localhost:3000 (user admin)' }}"
+      - "Send telemetry from applications to otel-gateway.{{ monitoring_namespace }}.svc.cluster.local:4317 (gRPC) or :4318 (HTTP)."

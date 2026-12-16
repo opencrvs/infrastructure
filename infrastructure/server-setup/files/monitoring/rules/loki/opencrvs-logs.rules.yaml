@@ -1,0 +1,73 @@
+# Log alerts, ported from the Kibana rules
+#   - "Errors in backup logs"   -> ErrorsInBackupLogs
+#   - "Errors in restore logs"  -> ErrorsInRestoreLogs
+#   - "Successful SSH login"    -> SuccessfulSSHLogin
+#   - "Reboot required"         -> RebootRequired   (core commit 38b09c1d1e, not yet in core develop)
+#
+# Evaluated by the Loki ruler, which sends firing alerts to Alertmanager. Syntax is LogQL.
+# Labels: k8s_container_name / k8s_namespace_name come from the OpenTelemetry resource attributes of
+# container logs, service_name="host-auth" is /var/log/auth.log and "host-syslog" is /var/log/syslog of every node.
+groups:
+  - name: opencrvs-logs
+    interval: 1h
+    rules:
+      - alert: ErrorsInBackupLogs
+        # Kibana: container "backup", message matches "error", last 1 day, checked every hour
+        expr: |
+          sum by (k8s_namespace_name) (
+            count_over_time({k8s_container_name="backup"} |~ "(?i)error" [1d])
+          ) >= 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "Errors in backup logs"
+          description: "{{ $value | printf \"%.0f\" }} log lines containing 'error' from the backup containers in {{ $labels.k8s_namespace_name }} during the last day."
+          runbook: "errors-in-backup-logs"
+
+      - alert: ErrorsInRestoreLogs
+        expr: |
+          sum by (k8s_namespace_name) (
+            count_over_time({k8s_container_name="restore"} |~ "(?i)error" [1d])
+          ) >= 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "Errors in restore logs"
+          description: "{{ $value | printf \"%.0f\" }} log lines containing 'error' from the restore containers in {{ $labels.k8s_namespace_name }} during the last day."
+          runbook: "errors-in-restore-logs"
+
+  - name: opencrvs-security
+    interval: 1m
+    rules:
+      - alert: SuccessfulSSHLogin
+        # Kibana: successful login in /var/log/auth.log, checked every 5 minutes. One alert per user, source IP and node.
+        expr: |
+          sum by (user, source_ip, k8s_node_name) (
+            count_over_time(
+              {service_name="host-auth"} |= "sshd" |~ "Accepted (publickey|password|keyboard-interactive/pam|gssapi-with-mic|hostbased) for"
+              | regexp "Accepted (?P<method>\\S+) for (?P<user>\\S+) from (?P<source_ip>\\S+) port"
+              [5m])
+          ) >= 1
+        labels:
+          severity: info
+        annotations:
+          summary: "SSH login: {{ $labels.user }} from {{ $labels.source_ip }}"
+          description: "User {{ $labels.user }} logged in over SSH from {{ $labels.source_ip }} on node {{ $labels.k8s_node_name }}."
+          runbook: "successful-ssh-login"
+
+  - name: opencrvs-host-logs
+    interval: 5m
+    rules:
+      - alert: RebootRequired
+        # Kibana: syslog line of process "opencrvs-reboot-required", grouped by host, last 30 minutes, checked every 5 minutes.
+        # The cron job of tasks/all/reboot-alert.yml writes the line at 08:00 on working days while /var/run/reboot-required exists.
+        expr: |
+          sum by (k8s_node_name) (
+            count_over_time({service_name="host-syslog"} |= "opencrvs-reboot-required" [30m])
+          ) >= 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "Node {{ $labels.k8s_node_name }} needs a restart"
+          description: "The server {{ $labels.k8s_node_name }} needs a restart. Restart it when it is safe to do so. The restart removes /var/run/reboot-required and the alert closes."
+          runbook: "reboot-required"

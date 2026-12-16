@@ -1,0 +1,23 @@
+# Jaeger v2 (chart jaegertracing/jaeger) with Badger storage on the claim jaeger-badger (created in storage.yml)
+- name: Deploy Jaeger
+  vars:
+    jaeger_overrides:
+      userconfig:
+        extensions:
+          jaeger_storage:
+            backends:
+              primary_store:
+                badger:
+                  ttl:
+                    spans: "{{ monitoring_jaeger_trace_ttl }}"
+  kubernetes.core.helm:
+    name: jaeger
+    chart_ref: jaeger
+    chart_repo_url: https://jaegertracing.github.io/helm-charts
+    chart_version: "{{ monitoring_jaeger_chart_version }}"
+    release_namespace: "{{ monitoring_namespace }}"
+    wait: true
+    timeout: "{{ monitoring_helm_timeout }}"
+    values: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/jaeger-values.yaml') | from_yaml
+         | combine(jaeger_overrides, recursive=True) }}

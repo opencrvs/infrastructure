@@ -1,0 +1,121 @@
+# grafana/grafana: dashboards and the single place to explore metrics, logs and traces.
+# Grafana is AGPL-3.0 and is deployed unmodified, as a separate pod.
+# Environment specific settings (admin secret, ingress, storage) are added by tasks/monitoring/grafana.yml.
+fullnameOverride: grafana
+
+# Admin credentials come from the Secret "grafana-admin" created by Ansible (keys admin-user, admin-password)
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+
+resources:
+  requests: {cpu: 50m, memory: 192Mi}
+  limits: {memory: 512Mi}
+
+# One replica on a ReadWriteOnce volume: stop the old pod before the new one starts
+deploymentStrategy:
+  type: Recreate
+# The chown init container needs root and CAP_CHOWN. The pod runs as 472 with fsGroup 472 instead, and for hostPath
+# volumes tasks/monitoring/storage.yml sets the owner.
+initChownData:
+  enabled: false
+
+grafana.ini:
+  analytics:
+    reporting_enabled: false
+    check_for_updates: false
+    check_for_plugin_updates: false
+    feedback_links_enabled: false
+  users:
+    allow_sign_up: false
+  auth.anonymous:
+    enabled: false
+  security:
+    disable_gravatar: true
+    cookie_samesite: lax
+  # Grafana's own alerting engine stays on, the Alertmanager data source and the alert list panel need it,
+  # but no Grafana-managed rule is provisioned: alerts are files, evaluated by Prometheus and the Loki ruler and
+  # routed by Alertmanager (docs/monitoring/adding-alerts.md).
+  news:
+    news_feed_enabled: false
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus-server
+        isDefault: true
+        jsonData:
+          timeInterval: 30s
+          httpMethod: POST
+          exemplarTraceIdDestinations:
+            - name: trace_id
+              datasourceUid: jaeger
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: http://loki:3100
+        jsonData:
+          maxLines: 1000
+          derivedFields:
+            # Click a trace id in a log line to open the trace
+            - name: TraceID
+              matcherType: label
+              matcherRegex: trace_id
+              url: "$${__value.raw}"
+              datasourceUid: jaeger
+      - name: Jaeger
+        uid: jaeger
+        type: jaeger
+        access: proxy
+        url: http://jaeger:16686
+        jsonData:
+          tracesToLogsV2:
+            datasourceUid: loki
+            spanStartTimeShift: "-5m"
+            spanEndTimeShift: "5m"
+            filterByTraceID: false
+            filterBySpanID: false
+            customQuery: true
+            query: '{k8s_namespace_name=~".+"} |= "$${__span.traceId}"'
+          tracesToMetrics:
+            datasourceUid: prometheus
+            queries:
+              - name: Request rate
+                query: 'sum(rate(traces_span_metrics_calls_total{$$__tags}[5m]))'
+            tags:
+              - key: service.name
+                value: service_name
+          nodeGraph:
+            enabled: true
+      - name: Alertmanager
+        uid: alertmanager
+        type: alertmanager
+        access: proxy
+        url: http://prometheus-alertmanager:9093
+        jsonData:
+          implementation: prometheus
+          handleGrafanaManagedAlerts: false
+
+# Dashboards are ConfigMaps with the label grafana_dashboard=1, created by tasks/monitoring/grafana.yml
+# from files/monitoring/dashboards/*.json. The sidecar loads them within a few seconds.
+sidecar:
+  dashboards:
+    enabled: true
+    label: grafana_dashboard
+    labelValue: "1"
+    folderAnnotation: grafana_folder
+    provider:
+      foldersFromFilesStructure: false
+      allowUiUpdates: false
+  datasources:
+    enabled: false
+
+testFramework:
+  enabled: false

@@ -1,0 +1,26 @@
+# Loki (chart grafana/loki, single binary, local storage) and its ruler, which evaluates LogQL alert rules
+- name: Deploy Loki
+  vars:
+    loki_overrides:
+      loki:
+        limits_config:
+          retention_period: "{{ monitoring_loki_retention }}"
+        rulerConfig:
+          alertmanager_url: "http://prometheus-alertmanager.{{ monitoring_namespace }}.svc.cluster.local:9093"
+          external_labels:
+            domain: "{{ monitoring_domain }}"
+            environment: "{{ kube_cluster_env | default('') }}"
+      singleBinary:
+        persistence: >-
+          {{ {'enabled': true, 'size': monitoring_loki_storage_size} | combine(monitoring_sc_values) }}
+  kubernetes.core.helm:
+    name: loki
+    chart_ref: loki
+    chart_repo_url: "{{ monitoring_grafana_charts_repo_url }}"
+    chart_version: "{{ monitoring_loki_chart_version }}"
+    release_namespace: "{{ monitoring_namespace }}"
+    wait: true
+    timeout: "{{ monitoring_helm_timeout }}"
+    values: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/loki-values.yaml') | from_yaml
+         | combine(loki_overrides, recursive=True) }}

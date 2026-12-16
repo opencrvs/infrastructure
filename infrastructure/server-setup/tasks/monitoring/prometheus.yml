@@ -1,0 +1,121 @@
+# Prometheus, Alertmanager, kube-state-metrics, node-exporter (chart prometheus-community/prometheus)
+- name: Set the Alertmanager SMTP password Secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: alertmanager-smtp
+        namespace: "{{ monitoring_namespace }}"
+      type: Opaque
+      stringData:
+        password: "{{ smtp_password | default('') }}"
+  no_log: true
+  when: monitoring_alert_delivery == 'smtp'
+
+- name: Compose the Alertmanager configuration
+  vars:
+    am_base: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/alertmanager-config.yaml') | from_yaml }}"
+    # Go templates of Alertmanager look like Jinja, !unsafe keeps Ansible from touching them
+    am_email_receiver:
+      name: default
+      email_configs:
+        - send_resolved: true
+          to: "{{ alert_email }}"
+          from: "{{ smtp_from }}"
+          smarthost: "{{ smtp_host }}:{{ smtp_port }}"
+          auth_username: "{{ smtp_user | default('') }}"
+          auth_password_file: /etc/alertmanager/secrets/smtp/password
+          require_tls: "{{ (smtp_secure | default(false)) | bool }}"
+          html: !unsafe '{{ template "opencrvs.html" . }}'
+          headers:
+            Subject: !unsafe '{{ template "opencrvs.subject" . }}'
+    am_webhook_receiver:
+      name: default
+      webhook_configs:
+        - send_resolved: true
+          max_alerts: 20
+          url: "http://alert-adapter.{{ monitoring_namespace }}.svc.cluster.local:8080/alert"
+    am_watchdog_receiver: >-
+      {{ {'name': 'watchdog', 'webhook_configs': [{'url': monitoring_watchdog_url, 'send_resolved': false}]}
+         if monitoring_watchdog_url | length > 0 else {'name': 'watchdog'} }}
+  ansible.builtin.set_fact:
+    monitoring_alertmanager_config: >-
+      {{ am_base | combine({
+           'route': am_base.route | combine({'repeat_interval': monitoring_alert_repeat_interval}),
+           'receivers': [am_email_receiver if monitoring_alert_delivery == 'smtp' else am_webhook_receiver, am_watchdog_receiver]
+         }) }}
+
+# The email templates are Go templates, only the footer and the runbook link are filled in here
+- name: Read the Alertmanager e-mail templates
+  vars:
+    grafana_footer: >-
+      {{ '<p>Open Grafana: <a href="https://' ~ monitoring_grafana_host ~ '">https://' ~ monitoring_grafana_host ~ '</a></p>'
+         if monitoring_grafana_host | length > 0 else '' }}
+  ansible.builtin.set_fact:
+    monitoring_alertmanager_templates: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/alertmanager-templates.tmpl')
+         | replace('@@GRAFANA_FOOTER@@', grafana_footer)
+         | replace('@@RUNBOOK_URL@@', monitoring_runbook_url) }}
+
+- name: Deploy Prometheus
+  vars:
+    prometheus_overrides:
+      server:
+        retention: "{{ monitoring_prometheus_retention }}"
+        global:
+          scrape_interval: 30s
+          scrape_timeout: 15s
+          evaluation_interval: 30s
+          external_labels:
+            domain: "{{ monitoring_domain }}"
+            environment: "{{ kube_cluster_env | default('') }}"
+        persistentVolume:
+          enabled: true
+          size: "{{ monitoring_prometheus_storage_size }}"
+          existingClaim: "{{ 'monitoring-prometheus-server' if monitoring_host_path_base | length > 0 else '' }}"
+        # Alert rules come from the ConfigMap prometheus-alert-rules (tasks/monitoring/rules.yml). The directory is
+        # watched by the configmap-reload sidecar, so a changed rule is loaded without a restart.
+        extraConfigmapMounts:
+          - name: alert-rules
+            mountPath: /etc/prometheus-rules
+            configMap: prometheus-alert-rules
+            readOnly: true
+      configmapReload:
+        prometheus:
+          # The sidecar must see the same directory to watch it
+          extraConfigmapMounts:
+            - name: alert-rules
+              mountPath: /etc/prometheus-rules
+              configMap: prometheus-alert-rules
+              readOnly: true
+          extraVolumeDirs:
+            - /etc/prometheus-rules
+      serverFiles:
+        prometheus.yml:
+          rule_files:
+            - /etc/config/recording_rules.yml
+            - /etc/config/alerting_rules.yml
+            - /etc/prometheus-rules/*.yaml
+      alertmanager:
+        config: "{{ monitoring_alertmanager_config }}"
+        templates:
+          opencrvs.tmpl: "{{ monitoring_alertmanager_templates }}"
+        persistence: >-
+          {{ {'enabled': true, 'size': monitoring_alertmanager_storage_size} | combine(monitoring_sc_values) }}
+        extraSecretMounts: >-
+          {{ [{'name': 'smtp', 'mountPath': '/etc/alertmanager/secrets/smtp', 'secretName': 'alertmanager-smtp', 'readOnly': true}]
+             if monitoring_alert_delivery == 'smtp' else [] }}
+  kubernetes.core.helm:
+    name: prometheus
+    chart_ref: prometheus
+    chart_repo_url: https://prometheus-community.github.io/helm-charts
+    chart_version: "{{ monitoring_prometheus_chart_version }}"
+    release_namespace: "{{ monitoring_namespace }}"
+    wait: true
+    timeout: "{{ monitoring_helm_timeout }}"
+    values: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/prometheus-values.yaml') | from_yaml
+         | combine(prometheus_overrides, recursive=True)
+         | combine({'server': {'persistentVolume': monitoring_sc_values}}, recursive=True) }}
