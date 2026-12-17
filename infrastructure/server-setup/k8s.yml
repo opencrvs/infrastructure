@@ -107,6 +107,8 @@
 - name: Configure k8s cluster components
   hosts: master
   tags: k8s
+  environment:
+    HELM_PLUGINS: "{{ helm_plugins_dir }}"
   tasks:
     - name: Labels nodes
       include_tasks: tasks/k8s/label-nodes.yml
