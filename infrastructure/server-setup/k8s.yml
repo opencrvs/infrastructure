@@ -143,9 +143,11 @@
           tags:
             - users
             - k8s
+            - updates
       tags:
         - users
         - k8s
+        - updates
 - name: Common Kubernetes post configuration tasks
   hosts: master, workers
   become: yes
