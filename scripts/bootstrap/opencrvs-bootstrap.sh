@@ -158,8 +158,9 @@ sudo rm -f /tmp/node-runner.sh
 curl -sS https://raw.githubusercontent.com/opencrvs/infrastructure/develop/scripts/bootstrap/node-runner.sh -o /tmp/node-runner.sh
 chmod +x /tmp/node-runner.sh
 
-/tmp/create-provision-user.sh --ssh-public-key "$SSH_PUBLIC_KEY"
-[ "x$ENABLE_RUNNER" == "xtrue" ] && /tmp/node-runner.sh --env "${ENV}" \
+# Scripts are run through bash so that a noexec /tmp does not matter.
+bash /tmp/create-provision-user.sh --ssh-public-key "$SSH_PUBLIC_KEY"
+[ "x$ENABLE_RUNNER" == "xtrue" ] && bash /tmp/node-runner.sh --env "${ENV}" \
                                                         --owner "${GITHUB_OWNER}" \
                                                         --repo "${REPO_NAME}" \
                                                         --token "${GITHUB_TOKEN}"
