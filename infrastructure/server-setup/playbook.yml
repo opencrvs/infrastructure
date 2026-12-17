@@ -21,6 +21,14 @@
         - checks
         - k8s
 
+    - include_tasks:
+        file: tasks/k8s/renew-certificates.yml
+        apply:
+          tags:
+            - updates
+      tags:
+        - updates
+
 - hosts: all
   become: yes
   gather_facts: yes

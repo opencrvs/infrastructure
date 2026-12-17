@@ -1,0 +1,79 @@
+# Renews the kubeadm control plane certificates (valid for one year) when they
+# are about to expire. Skipped on hosts without an initialized cluster.
+- name: Check if Kubernetes is already initialized
+  ansible.builtin.stat:
+    path: /etc/kubernetes/admin.conf
+  become: yes
+  register: kube_certs_cluster_check
+
+- name: Renew Kubernetes certificates
+  when: kube_certs_cluster_check.stat.exists
+  become: yes
+  block:
+    # rc 1 means the certificate expires within the given number of seconds
+    - name: Check if the API server certificate expires soon
+      ansible.builtin.command: >
+        openssl x509 -noout -checkend {{ kube_certs_renew_before_days * 86400 }}
+        -in /etc/kubernetes/pki/apiserver.crt
+      register: kube_certs_expiry_check
+      changed_when: false
+      failed_when: kube_certs_expiry_check.rc not in [0, 1]
+
+    - name: Check if /root/kubeadm-config.yaml exists
+      ansible.builtin.stat:
+        path: /root/kubeadm-config.yaml
+      register: kube_certs_kubeadm_config
+
+    - name: Renew all kubeadm certificates
+      ansible.builtin.command: >
+        kubeadm certs renew all
+        {{ '--config /root/kubeadm-config.yaml' if kube_certs_kubeadm_config.stat.exists else '' }}
+      when: kube_certs_expiry_check.rc == 1
+      register: kube_certs_renewed
+
+    # Static pods only load the new certificates after the kubelet recreates them.
+    - name: Restart control plane static pods
+      when: kube_certs_renewed is changed
+      block:
+        - name: Move static pod manifests out and back
+          ansible.builtin.shell: |
+            set -e
+            mkdir -p /root/manifests-tmp
+            mv /etc/kubernetes/manifests/*.yaml /root/manifests-tmp/
+            sleep 30
+            mv /root/manifests-tmp/*.yaml /etc/kubernetes/manifests/
+      rescue:
+        - name: Put static pod manifests back
+          ansible.builtin.shell: |
+            mv /root/manifests-tmp/*.yaml /etc/kubernetes/manifests/ 2>/dev/null || true
+        - name: Fail after control plane restart error
+          ansible.builtin.fail:
+            msg: Failed to restart the control plane static pods, manifests were restored.
+
+    - name: Restart kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+        state: restarted
+      when: kube_certs_renewed is changed
+
+    - name: Wait for Kubernetes API server
+      ansible.builtin.command: kubectl get nodes
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: kube_certs_api_ready
+      until: kube_certs_api_ready.rc == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+      when: kube_certs_renewed is changed
+
+    - name: Refresh provision user's kube config
+      ansible.builtin.copy:
+        src: /etc/kubernetes/admin.conf
+        dest: /home/{{ provisioning_user }}/.kube/config
+        owner: "{{ ansible_user }}"
+        group: application
+        mode: '0600'
+        remote_src: yes
+        force: yes
+      when: kube_certs_renewed is changed

@@ -85,6 +85,9 @@ calico_version: "v3.32.1"
 # CNI configuration (read-only after installation)
 pod_network_cidr: "192.168.0.0/16"
 
+# Kubernetes control plane certificates are renewed when they expire within this many days.
+kube_certs_renew_before_days: 90
+
 # Helm apt package version. Use a concrete apt version, for example "3.21.3-1".
 # Helm 4 is not yet compatible with kubernetes.core.helm module commands.
 # see: 
