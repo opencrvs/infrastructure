@@ -8,13 +8,15 @@
 # Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
 ansible_python_interpreter: /usr/bin/python3
 
-crontab_user: root
 provisioning_user: provision
 
 # User for ssh connection to backup server
 backup_server_user: 'backup'
 # Home directory for user on backup server
 backup_server_user_home: '/home/backup'
+rotate_backups_script_path: /usr/local/sbin/opencrvs-rotate-backups.sh
+# sshd runs this script for every session of a user that must use two-factor authentication
+require_2fa_script_path: /usr/local/sbin/opencrvs-require-2fa.sh
 # Amount of backups to keep (one week)
 amount_of_backups_to_keep: 7
 
@@ -40,7 +42,7 @@ min_free_disk_percent: 10
 # - kubeadm
 # - kubelet
 # - kubectl
-kubernetes_version: "v1.36"
+kubernetes_version: "v1.37"
 
 # Kubernetes Eviction Policy Configuration
 #
@@ -81,7 +83,7 @@ cluster_communication_ports:
 kube_api_allowed_cidrs: ""
 
 # Container Network Interface plugin: Calico version
-calico_version: "v3.32.1"
+calico_version: "v3.33.1"
 # CNI configuration (read-only after installation)
 pod_network_cidr: "192.168.0.0/16"
 
@@ -93,7 +95,7 @@ kube_certs_renew_before_days: 90
 # see: 
 # - https://docs.ansible.com/projects/ansible/latest/collections/kubernetes/core/helm_module.html
 # - https://github.com/helm/helm/pull/31828
-helm_version: "3.21.3-1"
+helm_version: "3.22.0-1"
 # Helm diff improves kubernetes.core.helm idempotency checks.
 helm_diff_plugin_version: "v3.15.10"
 # System-wide plugin directory; the default under $HOME fails on a noexec /home.
@@ -102,9 +104,31 @@ helm_plugins_dir: /usr/local/lib/helm/plugins
 # Certificate manager chart version
 cert_manager_version: "v1.21.0"
 
-# Action runner controller chart version
-arc_chart_version: "0.23.7"
-arc_opencrvs_runner_version: "latest"
+# Traefik ingress controller chart version (OCI chart on ghcr.io)
+# Values are read from environments/<env>/traefik/values.yaml
+traefik_chart_version: "41.0.2"
+
+# metrics-server: https://github.com/kubernetes-sigs/metrics-server
+metrics_server_version: "v0.9.1"
+
+# k9s: https://github.com/derailed/k9s
+k9s_version: "v0.60.0"
+
+# Kubernetes self-hosted runner (official gha-runner-scale-set with ephemeral runners)
+# Override per environment in environments/<env>/inventory-vars.yml (passed to ansible as --extra-vars)
+# Version of both the controller and the scale set charts, they must match
+arc_scale_set_chart_version: "0.15.0"
+arc_controller_release_name: "arc"
+# Image built by https://github.com/opencrvs/github-opencrvs-self-hosted-runner
+arc_scale_set_runner_image: "ghcr.io/opencrvs/opencrvs-github-ephemeral-runner"
+arc_scale_set_runner_version: "v2.2"
+# Jobs run one by one per cluster. One idle runner is kept warm.
+arc_scale_set_min_runners: 1
+arc_scale_set_max_runners: 1
+# Runner pod resources, e.g. {requests: {cpu: 500m, memory: 1Gi}}
+arc_scale_set_runner_resources: {}
 
 # Postgres: differencial backup support (pgBackRest) version
-pgbackrest_version: "2.59.0"
+pgbackrest_version: "2.60.1"
+
+pluto_version: "5.24.6"

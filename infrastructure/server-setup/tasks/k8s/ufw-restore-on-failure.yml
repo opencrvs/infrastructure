@@ -1,0 +1,9 @@
+- name: Restore UFW default deny
+  include_tasks: ufw-default-deny.yml
+
+- name: Fail after restoring the firewall
+  ansible.builtin.fail:
+    msg: >-
+      {{ ansible_failed_task.name | default('A provisioning task') }} failed on {{ inventory_hostname }}:
+      {{ ansible_failed_result.msg | default('see the task output above') }}
+      (UFW default deny was restored)

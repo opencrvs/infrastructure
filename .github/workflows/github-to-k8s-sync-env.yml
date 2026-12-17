@@ -27,6 +27,9 @@ on:
         type: string
         default: opencrvs
 
+permissions:
+  contents: read
+
 jobs:
   get-restore-env-name:
     name: Get restore environment name
@@ -50,7 +53,39 @@ jobs:
       - name: "Env name: ${{ needs.get-restore-env-name.outputs.restore_env_name }} and mode ${{ vars.BACKUP_ENVIRONMENT_MODE }}"
         run: |
           echo "Determined restore environment mode: ${{ vars.BACKUP_ENVIRONMENT_MODE }}"
-
+  migrate-secrets:
+    name: Migrate secrets to new names
+    runs-on: ubuntu-26.04
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Migrate secrets to new names
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          # Secret values can't be read with gh, so take them from the job context.
+          # Lowercase names match legacy_type, so $ENV[legacy_type] picks the right JSON.
+          secret: ${{ toJSON(secrets) }}
+          variable: ${{ toJSON(vars) }}
+        run: |
+          migrate() {
+            scope=$1; shift
+            yq ".$scope[] | .legacy_name + \" \" + .name + \" \" + .legacy_type + \" \" + (.type // .legacy_type)" \
+              .github/TEMPLATES/secret-migration.yaml |
+            while read -r legacy_name name legacy_type type; do
+              legacy_type=${legacy_type,,}; type=${type,,}
+              echo "🔧 [$scope] $legacy_type $legacy_name -> $type $name"
+              if gh "$type" list "$@" --json name -q '.[].name' | grep -qx "$name"; then
+                echo "ℹ️  $type $name already exists, skipping"; continue
+              fi
+              value=$(jq -nre --arg t "$legacy_type" --arg n "$legacy_name" '$ENV[$t] | fromjson | .[$n]') || {
+                echo "⚠️  $legacy_type $legacy_name not found, skipping"; continue
+              }
+              printf %s "$value" | gh "$type" set "$name" "$@"
+              echo "✅ $type $name created"
+            done
+          }
+          migrate repository
+          migrate environment --env "${{ inputs.environment }}"
   get-restore-encryption-key:
     needs: get-restore-env-name
     if: needs.get-restore-env-name.outputs.restore_env_name
@@ -127,6 +162,7 @@ jobs:
       BACKUP_SERVER_USER: ${{ secrets.BACKUP_SERVER_USER }}
   sync-env:
     needs:
+      - migrate-secrets
       - get-restore-env-name
       - get-restore-ssh-key
       - get-restore-host
@@ -163,42 +199,43 @@ jobs:
       - name: Save restore (backup source) environment secrets
         if: needs.get-restore-env-name.outputs.restore_env_name
         run: |
+          # Every value below is base64 encoded on a single line (tr -d '\n' drops base64's line
+          # wrapping) so that each KEY=value entry in the env file stays intact.
           RESTORE_ENCRYPTION_PASSPHRASE=$(echo "${{ needs.get-restore-encryption-key.outputs.secret_value }}" | base64 --decode | \
-          openssl enc -aes-256-cbc -pbkdf2 -d -salt -k "${{ secrets.GH_ENCRYPTION_PASSWORD }}" | base64)
+          openssl enc -aes-256-cbc -pbkdf2 -d -salt -k "${{ secrets.GH_ENCRYPTION_PASSWORD }}" | base64 | tr -d '\n')
           echo "::add-mask::$RESTORE_ENCRYPTION_PASSPHRASE"
 
-          BACKUP_HOST=$(echo -n ${{ needs.get-restore-host.outputs.host }} | base64)
+          BACKUP_HOST=$(echo -n ${{ needs.get-restore-host.outputs.host }} | base64 | tr -d '\n')
 
           BACKUP_HOST_PRIVATE_KEY=$(echo "${{ needs.get-restore-ssh-key.outputs.secret_value }}" | base64 --decode | \
           openssl enc -aes-256-cbc -pbkdf2 -d -salt -k "${{ secrets.GH_ENCRYPTION_PASSWORD }}" | base64 | tr -d ' \n')
           echo "::add-mask::$BACKUP_HOST_PRIVATE_KEY"
 
           BACKUP_SERVER_USER=$(echo "${{ needs.get-restore-ssh-user.outputs.secret_value }}" | base64 --decode | \
-          openssl enc -aes-256-cbc -pbkdf2 -d -salt -k "${{ secrets.GH_ENCRYPTION_PASSWORD }}" | base64)
+          openssl enc -aes-256-cbc -pbkdf2 -d -salt -k "${{ secrets.GH_ENCRYPTION_PASSWORD }}" | base64 | tr -d '\n')
           echo "::add-mask::$BACKUP_SERVER_USER"
 
           if [ -n "${{ needs.get-restore-postgres-admin-user.outputs.secret_value }}" ]; then
             POSTGRES_USER=$(echo "${{ needs.get-restore-postgres-admin-user.outputs.secret_value }}" | base64 --decode | \
-            openssl enc -aes-256-cbc -pbkdf2 -d -salt -k "${{ secrets.GH_ENCRYPTION_PASSWORD }}" | base64)
+            openssl enc -aes-256-cbc -pbkdf2 -d -salt -k "${{ secrets.GH_ENCRYPTION_PASSWORD }}" | base64 | tr -d '\n')
             echo "::add-mask::$POSTGRES_USER"
-            echo POSTGRES_USER=$POSTGRES_USER >> $env_file
+            printf 'POSTGRES_USER=%s\n' "$POSTGRES_USER" >> "$env_file"
           else
             echo "No postgres admin user found for restore environment, skipping"
           fi
           if [ -n "${{ needs.get-restore-postgres-admin-password.outputs.secret_value }}" ]; then
             POSTGRES_PASSWORD=$(echo "${{ needs.get-restore-postgres-admin-password.outputs.secret_value }}" | base64 --decode | \
-            openssl enc -aes-256-cbc -pbkdf2 -d -salt -k "${{ secrets.GH_ENCRYPTION_PASSWORD }}" | base64)
+            openssl enc -aes-256-cbc -pbkdf2 -d -salt -k "${{ secrets.GH_ENCRYPTION_PASSWORD }}" | base64 | tr -d '\n')
             echo "::add-mask::$POSTGRES_PASSWORD"
-            echo POSTGRES_PASSWORD=$POSTGRES_PASSWORD >> $env_file
+            printf 'POSTGRES_PASSWORD=%s\n' "$POSTGRES_PASSWORD" >> "$env_file"
           else
             echo "No postgres admin password found for restore environment, skipping"
           fi
 
-          echo RESTORE_ENCRYPTION_PASSPHRASE=$RESTORE_ENCRYPTION_PASSPHRASE >> $env_file
-          echo BACKUP_HOST=$BACKUP_HOST >> $env_file
-          echo BACKUP_HOST_PRIVATE_KEY=$BACKUP_HOST_PRIVATE_KEY >> $env_file
-          echo BACKUP_SERVER_USER=$BACKUP_SERVER_USER >> $env_file
-          grep BACKUP_HOST_PRIVATE_KEY $env_file || echo "No restore encryption passphrase to add"
+          printf 'RESTORE_ENCRYPTION_PASSPHRASE=%s\n' "$RESTORE_ENCRYPTION_PASSPHRASE" >> "$env_file"
+          printf 'BACKUP_HOST=%s\n' "$BACKUP_HOST" >> "$env_file"
+          printf 'BACKUP_HOST_PRIVATE_KEY=%s\n' "$BACKUP_HOST_PRIVATE_KEY" >> "$env_file"
+          printf 'BACKUP_SERVER_USER=%s\n' "$BACKUP_SERVER_USER" >> "$env_file"
 
       - name: Preprocess mapping into Secret YAMLs
         run: |
@@ -258,25 +295,103 @@ jobs:
           fi
           done
 
-      - name: Map Dockerhub credentials if available
+      - name: Map container registry credentials if available
         env:
-          # TODO: Rename to DOCKERHUB_USERNAME after swarm migration
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKER_USERNAME || '' }}
-          # TODO: Rename to DOCKERHUB_TOKEN after swarm migration 
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKER_TOKEN || '' }}
-          DOCKERHUB_SECRET_NAME: ${{ vars.DOCKERHUB_SECRET_NAME || 'dockerhub-credentials' }}
+          REGISTRY_HOST: ${{ vars.REGISTRY_HOST || 'docker.io' }}
+          # TODO: v2.4: Remove the DOCKER_* fallbacks after all repositories ran the secrets migration
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME || secrets.DOCKER_USERNAME || '' }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN || secrets.DOCKER_TOKEN || '' }}
+          # TODO: v2.4: Remove after all environments refer to registry-credentials in their values.yaml.
+          # Environments set up before the rename pull images with the previous name.
+          LEGACY_SECRET_NAME: ${{ vars.DOCKERHUB_SECRET_NAME || 'dockerhub-credentials' }}
           NAMESPACE_TEMPLATE: ${{ inputs.namespace_template }}
         run: |
-          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ] && [ "z$NAMESPACE_TEMPLATE" = "zopencrvs" ]; then
-            kubectl create secret docker-registry "$DOCKERHUB_SECRET_NAME" \
-              --docker-server=https://index.docker.io/v1/ \
-              --docker-username="$DOCKERHUB_USERNAME" \
-              --docker-password="$DOCKERHUB_TOKEN" \
-              --namespace="${NAMESPACE_TEMPLATE}-${{ inputs.environment }}" \
-              --dry-run=client -o yaml > "k8s-secrets/$DOCKERHUB_SECRET_NAME.yaml"
-            echo "✅ Generated Docker Registry Secret manifest: k8s-secrets/$DOCKERHUB_SECRET_NAME.yaml"
+          if [ -n "$REGISTRY_USERNAME" ] && [ -n "$REGISTRY_TOKEN" ] && [ "$NAMESPACE_TEMPLATE" = "opencrvs" ]; then
+            [ "$REGISTRY_HOST" = "docker.io" ] && REGISTRY_HOST=index.docker.io
+            for secret_name in registry-credentials "$LEGACY_SECRET_NAME"; do
+              kubectl create secret docker-registry "$secret_name" \
+                --docker-server="$REGISTRY_HOST" \
+                --docker-username="$REGISTRY_USERNAME" \
+                --docker-password="$REGISTRY_TOKEN" \
+                --namespace="${NAMESPACE_TEMPLATE}-${{ inputs.environment }}" \
+                --dry-run=client -o yaml > "k8s-secrets/$secret_name.yaml"
+              echo "✅ Generated Registry Secret manifest: k8s-secrets/$secret_name.yaml"
+            done
           else
-            echo "ℹ️  Dockerhub credentials not provided, skipping Docker Registry Secret creation for $DOCKERHUB_SECRET_NAME"
+            echo "ℹ️  Container registry credentials not provided, skipping Docker Registry Secret creation"
+          fi
+      - name: Pin SSH host keys of the backup server
+        if: inputs.namespace_template == 'opencrvs-deps'
+        env:
+          NAMESPACE: opencrvs-deps-${{ inputs.environment }}
+          KEYS_SECRET: backup-server-known-hosts
+          BACKUP_HOST: ${{ vars.BACKUP_HOST }}
+          RESTORE_HOST: ${{ vars.RESTORE_HOST }}
+          VALUES_FILE: environments/${{ inputs.environment }}/dependencies/values.yaml
+          OVERRIDE_FILE: environments/${{ inputs.environment }}/dependencies/values.override.yaml
+        run: |
+          set -euo pipefail
+          trap 'rm -rf "$work"' EXIT
+          work=$(mktemp -d)
+
+          # Same precedence as in the deployment: values.override.yaml, when it exists, wins over values.yaml
+          values="$VALUES_FILE"; [ -f "$OVERRIDE_FILE" ] && values="$values $OVERRIDE_FILE"
+          yq eval-all '. as $i ireduce ({}; . * $i)' $values > "$work/values.yaml"
+          [ "$(yq '.backup.enabled or .restore.enabled' "$work/values.yaml")" = "false" ] && { echo "ℹ️  Backup and restore are disabled in $values, no backup server host keys to pin"; exit 0; }
+
+          hosts=$({ printf '%s\n' "$BACKUP_HOST" "$RESTORE_HOST"; yq '.backup.host // "", .restore.host // ""' "$work/values.yaml"; } | sort -u | sed '/^$/d')
+          [ -n "$hosts" ] || { echo "ℹ️  No backup server host is set (BACKUP_HOST, RESTORE_HOST, backup.host, restore.host), no host keys to pin"; exit 0; }
+
+          for host in $hosts; do
+            ssh-keyscan -T 10 -t rsa,ecdsa,ed25519 "$host" 2>/dev/null > "$work/offered.$host" || true
+            if [ ! -s "$work/offered.$host" ]; then
+              echo "::error title=Backup server host keys::Could not read the SSH host keys of $host (port 22). Check that the backup server is running and reachable from this runner."
+              exit 1
+            fi
+          done
+
+          if [ -z "$(kubectl get secret "$KEYS_SECRET" -n "$NAMESPACE" --ignore-not-found -o name)" ]; then
+            cat "$work"/offered.* > "$work/known_hosts"
+            kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$NAMESPACE"
+            kubectl create secret generic "$KEYS_SECRET" -n "$NAMESPACE" --from-file=known_hosts="$work/known_hosts"
+            echo "✅ Secret $NAMESPACE/$KEYS_SECRET created with the SSH host keys that the backup server presents now:"
+            ssh-keygen -lf "$work/known_hosts"
+            echo "ℹ️  Compare them with the fingerprints on the backup server: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+            exit 0
+          fi
+
+          kubectl get secret "$KEYS_SECRET" -n "$NAMESPACE" -o jsonpath='{.data.known_hosts}' | base64 -d > "$work/pinned"
+          status=0
+          for host in $hosts; do
+            if grep -qvxFf "$work/pinned" "$work/offered.$host"; then
+              echo "::error title=SSH host key of the backup server::$host presents a host key that is not pinned in secret $NAMESPACE/$KEYS_SECRET. Nothing was deployed, see the log of this step."
+              echo "Pinned in secret $NAMESPACE/$KEYS_SECRET:"
+              ssh-keygen -lf "$work/pinned" || true
+              echo "Presented by $host now:"
+              ssh-keygen -lf "$work/offered.$host"
+              status=1
+            else
+              echo "✅ SSH host keys of $host match the keys pinned in $NAMESPACE/$KEYS_SECRET"
+            fi
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "
+            The pinned keys are never replaced or extended automatically. A different key means that the backup server
+            was reinstalled or replaced, or that the host now leads to another machine. A host that is pinned for the first
+            time (for example a new RESTORE_HOST) has no key in the secret yet. What to do:
+              1. Find out why. Do not continue until you know.
+              2. Log in to the backup server and read its own ED25519 fingerprint with:
+                   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+                 Compare it with the ED25519 fingerprint listed above under 'Presented by'.
+              3. If they are the same, the host is your backup server and its key changed. Delete the pinned keys and run this
+                 workflow again, it pins the keys that the hosts present now:
+                   kubectl -n $NAMESPACE delete secret $KEYS_SECRET
+                 Postgres with differential backup reads the keys when it starts, restart it after the next deployment:
+                   kubectl -n $NAMESPACE rollout restart statefulset postgres
+              4. If they are different, the host that answered is not your backup server. Do not delete the secret.
+                 Backup and restore jobs refuse to connect to that host, so no backup data is sent to it. Check BACKUP_HOST,
+                 RESTORE_HOST and the network path between the cluster and the backup server."
+            exit 1
           fi
 
       - name: Apply secrets to Kubernetes

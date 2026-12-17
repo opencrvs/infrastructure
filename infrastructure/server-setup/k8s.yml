@@ -85,12 +85,19 @@
   hosts: master
   tags: k8s
   tasks:
-    - name: Include master initialization
-      include_tasks: tasks/k8s/init-master.yml
-    - name: Include network plugin installation
-      include_tasks: tasks/k8s/install-network-plugin.yml
-    - name: Upgrade cluster
-      include_tasks: tasks/k8s/upgrade-k8s-master.yml
+    - block:
+        - name: Include master initialization
+          include_tasks: tasks/k8s/init-master.yml
+        - name: Include network plugin installation
+          include_tasks: tasks/k8s/install-network-plugin.yml
+        - name: Encrypt Secrets at rest in etcd
+          include_tasks: tasks/k8s/etcd-encryption.yml
+          when: kube_etcd_encryption_key is defined and kube_etcd_encryption_key | trim != ''
+        - name: Upgrade cluster
+          include_tasks: tasks/k8s/upgrade-k8s-master.yml
+      rescue:
+        - name: Restore UFW default deny after failure
+          include_tasks: tasks/k8s/ufw-restore-on-failure.yml
 
 - name: Kubernetes Worker Nodes
   hosts: workers
@@ -98,11 +105,33 @@
     - join-workers
     - k8s
   tasks:
-    - name: Include worker node join cluster
-      include_tasks: tasks/k8s/join-workers.yml
-      when: single_node == false
-    - name: Upgrade cluster
-      include_tasks: tasks/k8s/upgrade-k8s-workers.yml
+    - block:
+        - name: Include worker node join cluster
+          include_tasks: tasks/k8s/join-workers.yml
+          when: single_node == false
+        - name: Upgrade cluster
+          include_tasks: tasks/k8s/upgrade-k8s-workers.yml
+      rescue:
+        - name: Restore UFW default deny on the master after failure
+          include_tasks:
+            file: tasks/k8s/ufw-restore-on-failure.yml
+            apply:
+              delegate_to: "{{ groups['master'][0] }}"
+
+- name: Configure firewall
+  hosts: master, workers
+  become: yes
+  gather_facts: no
+  tags: k8s
+  tasks:
+    - name: Configure UFW rules
+      include_tasks:
+        file: tasks/k8s/ufw.yml
+        apply:
+          tags:
+            - k8s
+      tags:
+        - k8s
 
 - name: Configure k8s cluster components
   hosts: master
@@ -118,8 +147,14 @@
       include_tasks: tasks/k8s/install-helm.yml
     - name: Install cert-manager
       include_tasks: tasks/k8s/cert-manager.yml
-    - name: Install k8s self-hosted runner
-      include_tasks: tasks/k8s/self-hosted-runner.yml
+    - name: Install Traefik
+      include_tasks: tasks/k8s/install-traefik.yml
+    - name: Install k8s self-hosted runner (runner scale set)
+      include_tasks: tasks/k8s/self-hosted-runner-scale-set.yml
+      when: kube_runner_token is defined and kube_runner_token | trim != ''
+    # FIXME: Remove after v2.4 release, when the self-hosted runner scale set is the only supported option
+    - name: Remove legacy k8s self-hosted runner
+      include_tasks: tasks/k8s/self-hosted-runner-legacy-cleanup.yml
       when: kube_runner_token is defined and kube_runner_token | trim != ''
 
 - name: Additional configuration
@@ -135,6 +170,16 @@
           tags:
             - k8s
       tags:
+        - k8s
+    - name: Create read-only operator role
+      include_tasks:
+        file: tasks/k8s/cluster-opencrvs-operator-role.yml
+        apply:
+          tags:
+            - users
+            - k8s
+      tags:
+        - users
         - k8s
     - name: Distribute kubeconfig into users directory
       include_tasks:
@@ -156,14 +201,6 @@
     - name: Setup kubelet eviction policies
       include_tasks:
         file: tasks/k8s/eviction-policy.yml
-        apply:
-          tags:
-            - k8s
-      tags:
-        - k8s
-    - name: Configure UFW rules
-      include_tasks:
-        file: tasks/k8s/ufw.yml
         apply:
           tags:
             - k8s
