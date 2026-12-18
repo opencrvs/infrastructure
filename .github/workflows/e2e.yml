@@ -27,6 +27,9 @@ on:
         default: ""
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   e2e:
     name: Run E2E tests
@@ -40,19 +43,41 @@ jobs:
       - name: Verify configuration
         env:
           COUNTRYCONFIG_REPOSITORY: ${{ vars.COUNTRYCONFIG_REPOSITORY }}
+          COUNTRYCONFIG_READ_TOKEN_SET: ${{ secrets.COUNTRYCONFIG_READ_TOKEN != '' }}
           DOMAIN: ${{ vars.DOMAIN }}
         run: |
+          failed=false
           if [ -z "$COUNTRYCONFIG_REPOSITORY" ]; then
             echo "::error::Repository variable COUNTRYCONFIG_REPOSITORY is not set. Run 'environment:init' and enable e2e tests to configure it."
+            failed=true
+          fi
+          if [ "$COUNTRYCONFIG_READ_TOKEN_SET" != "true" ]; then
+            echo "::error::Secret COUNTRYCONFIG_READ_TOKEN is not set. Create a fine-grained GitHub token with read-only Contents access to the country configuration repository and save it as the repository secret COUNTRYCONFIG_READ_TOKEN. Run 'environment:init' and enable e2e tests to configure it."
+            failed=true
+          fi
+          if [ "$failed" = true ]; then
             exit 1
           fi
 
       - name: Checkout country config repository
+        id: checkout
+        # The next step explains a failure and fails the job
+        continue-on-error: true
         uses: actions/checkout@v7
         with:
           repository: ${{ vars.COUNTRYCONFIG_REPOSITORY }}
           ref: ${{ inputs.countryconfig-branch }}
-          token: ${{ secrets.GH_TOKEN || github.token }}
+          token: ${{ secrets.COUNTRYCONFIG_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Explain checkout failure
+        if: steps.checkout.outcome == 'failure'
+        env:
+          COUNTRYCONFIG_REPOSITORY: ${{ vars.COUNTRYCONFIG_REPOSITORY }}
+          COUNTRYCONFIG_BRANCH: ${{ inputs.countryconfig-branch }}
+        run: |
+          echo "::error::Could not check out $COUNTRYCONFIG_REPOSITORY (ref: ${COUNTRYCONFIG_BRANCH:-default branch}). Check that the ref exists, and that COUNTRYCONFIG_READ_TOKEN has not expired and has read access to the Contents of that repository."
+          exit 1
 
       - name: Verify Playwright configuration
         env:
