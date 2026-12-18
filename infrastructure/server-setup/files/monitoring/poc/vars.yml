@@ -1,0 +1,19 @@
+# Variables of the local proof of concept. Alerts are caught by Mailpit, nothing leaves the cluster.
+# Not for production: weak passwords, no TLS, one replica of everything.
+kube_cluster_env: poc
+monitoring_domain: poc.opencrvs.local
+monitoring_grafana_admin_password: poc-grafana-password-change-me
+monitoring_mailpit_enabled: true
+alert_email: ops@poc.opencrvs.local
+smtp_from: alerts@poc.opencrvs.local
+smtp_host: mailpit.monitoring.svc.cluster.local
+smtp_port: 1025
+smtp_user: ""
+smtp_password: ""
+smtp_secure: false
+monitoring_prometheus_storage_size: 2Gi
+monitoring_loki_storage_size: 2Gi
+monitoring_jaeger_storage_size: 1Gi
+monitoring_alertmanager_storage_size: 256Mi
+monitoring_grafana_storage_size: 512Mi
+monitoring_helm_timeout: 8m

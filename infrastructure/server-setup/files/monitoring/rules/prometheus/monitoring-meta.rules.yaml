@@ -1,0 +1,59 @@
+# Alerts about the monitoring stack and the cluster. These are additions, not part of the Kibana rules.
+groups:
+  - name: monitoring-meta
+    interval: 1m
+    rules:
+      - alert: Watchdog
+        # Always firing. Alertmanager sends it to the "watchdog" receiver, which only forwards it when a
+        # heartbeat URL is configured (monitoring_watchdog_url). If the heartbeat stops, monitoring is broken.
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: "Watchdog: the alerting pipeline is alive"
+          description: "This alert is always firing. It proves that Prometheus can reach Alertmanager."
+
+      - alert: MonitoringTargetDown
+        expr: up{job!~"kubernetes-nodes.*|kubernetes-apiservers"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Scrape target {{ $labels.job }} / {{ $labels.instance }} is down"
+          description: "Prometheus cannot scrape {{ $labels.instance }} (job {{ $labels.job }}) for 10 minutes."
+          runbook: "monitoring-target-down"
+
+      - alert: KubernetesNodeNotReady
+        expr: kube_node_status_condition{condition="Ready", status="true"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node {{ $labels.node }} is not ready"
+          description: "Kubernetes node {{ $labels.node }} has been NotReady for 5 minutes."
+          runbook: "node-not-ready"
+
+      - alert: MonitoringStorageFilling
+        expr: |
+          kubelet_volume_stats_used_bytes{namespace="monitoring"}
+            / kubelet_volume_stats_capacity_bytes{namespace="monitoring"} > 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Volume {{ $labels.persistentvolumeclaim }} of the monitoring stack is {{ $value | humanizePercentage }} full"
+          description: "Increase monitoring_*_storage_size or shorten the retention, otherwise the stack stops ingesting data."
+          runbook: "monitoring-storage-filling"
+
+      - alert: OtelCollectorDroppingData
+        expr: |
+          sum by (pod) (rate(otelcol_exporter_send_failed_spans_total[5m])
+                      + rate(otelcol_exporter_send_failed_log_records_total[5m])
+                      + rate(otelcol_exporter_send_failed_metric_points_total[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OpenTelemetry Collector {{ $labels.pod }} fails to export telemetry"
+          description: "The collector cannot send data to Jaeger, Loki or Prometheus. Telemetry is being dropped."
+          runbook: "otel-collector-dropping-data"

@@ -15,6 +15,7 @@ This document provides guidance on running OpenCRVS on server environments using
 # Repository content
 
 - **[infrastructure](infrastructure): Infrastructure-as-code scripts (ansible) and resources for provisioning and managing foundational services (such as databases, networks, or storage).**
+- [docs/monitoring](docs/monitoring/README.md): Logs, metrics, traces and alerting stack (Prometheus, Loki, Jaeger, Grafana, OpenTelemetry), setup guide, guide for adding alerts and runbook.
 - [environments](environments): Template folder to store helm values configurations for different environments (e.g., development, staging, production).
 - [scripts](scripts): Utility scripts for OpenCRVS bootstrap and some one time maintenance tasks.
 

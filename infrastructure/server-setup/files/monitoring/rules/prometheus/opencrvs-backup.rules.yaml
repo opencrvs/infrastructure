@@ -1,0 +1,45 @@
+# Backup and restore job alerts, ported from the Kibana custom threshold rules
+#   - "Backup job failed"   -> BackupJobFailed
+#   - "Restore job failed"  -> RestoreJobFailed
+#
+# Kibana counted Kubernetes events (BackOff / Failed) of pods named *backup* / *restore*.
+# The metric equivalent comes from kube-state-metrics: a failed Job, or a pod stuck in a failing state.
+# The CronJobs of the dependencies chart are postgres-backup, postgres-backup-diff, rustfs-backup,
+# postgres-restore and rustfs-restore.
+groups:
+  - name: opencrvs-backup
+    interval: 1m
+    rules:
+      - alert: BackupJobFailed
+        expr: |
+          label_replace(
+            kube_job_status_failed{job_name=~".*backup.*"} > 0,
+            "name", "$1", "job_name", "(.*)")
+          or
+          label_replace(
+            kube_pod_container_status_waiting_reason{pod=~".*backup.*", reason=~"CrashLoopBackOff|ImagePullBackOff|ErrImagePull|CreateContainerConfigError"} == 1,
+            "name", "$1", "pod", "(.*)")
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup job {{ $labels.name }} failed"
+          description: "Backup {{ $labels.name }} in namespace {{ $labels.namespace }} failed or cannot start. Check the logs of the pod and the state of the backup server."
+          runbook: "backup-job-failed"
+
+      - alert: RestoreJobFailed
+        expr: |
+          label_replace(
+            kube_job_status_failed{job_name=~".*restore.*"} > 0,
+            "name", "$1", "job_name", "(.*)")
+          or
+          label_replace(
+            kube_pod_container_status_waiting_reason{pod=~".*restore.*", reason=~"CrashLoopBackOff|ImagePullBackOff|ErrImagePull|CreateContainerConfigError"} == 1,
+            "name", "$1", "pod", "(.*)")
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Restore job {{ $labels.name }} failed"
+          description: "Restore {{ $labels.name }} in namespace {{ $labels.namespace }} failed or cannot start. Check the logs of the pod."
+          runbook: "restore-job-failed"

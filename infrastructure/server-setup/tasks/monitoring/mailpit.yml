@@ -1,0 +1,44 @@
+# Proof of concept only: Mailpit is an SMTP server that keeps every mail it receives and shows it in a web UI,
+# so alerts can be checked without a mail provider. Set smtp_host to mailpit.<namespace>.svc.cluster.local, smtp_port 1025.
+# Not for production, it has no authentication.
+- name: Deploy mailpit
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      - apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: mailpit
+          namespace: "{{ monitoring_namespace }}"
+          labels: {app: mailpit}
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: mailpit}
+          template:
+            metadata:
+              labels: {app: mailpit}
+            spec:
+              containers:
+                - name: mailpit
+                  image: axllent/mailpit:v1.27
+                  ports:
+                    - {containerPort: 1025, name: smtp}
+                    - {containerPort: 8025, name: http}
+                  readinessProbe:
+                    httpGet: {path: /livez, port: http}
+                  resources:
+                    requests: {cpu: 10m, memory: 32Mi}
+                    limits: {memory: 128Mi}
+      - apiVersion: v1
+        kind: Service
+        metadata:
+          name: mailpit
+          namespace: "{{ monitoring_namespace }}"
+        spec:
+          selector: {app: mailpit}
+          ports:
+            - {name: smtp, port: 1025, targetPort: smtp}
+            - {name: http, port: 8025, targetPort: http}
+    wait: true
+    wait_timeout: 180

@@ -1,0 +1,65 @@
+- name: Check monitoring variables
+  ansible.builtin.assert:
+    that:
+      - monitoring_alert_delivery in ['smtp', 'countryconfig']
+      - monitoring_domain | length > 0
+      - monitoring_grafana_admin_password | length >= 12
+      - monitoring_alert_delivery != 'countryconfig' or monitoring_countryconfig_email_url | length > 0
+      - monitoring_host_path_base | length == 0 or monitoring_storage_node | length > 0
+      - alert_email is defined and alert_email | length > 0
+      - monitoring_alert_delivery != 'smtp' or (smtp_host is defined and smtp_port is defined and smtp_from is defined)
+    fail_msg: >-
+      Set monitoring_domain, alert_email, monitoring_grafana_admin_password (at least 12 characters, keep it in an
+      ansible-vault file), and for monitoring_alert_delivery=smtp also smtp_host, smtp_port, smtp_from, smtp_user,
+      smtp_password and smtp_secure (the variables of login-alert.conf). For monitoring_alert_delivery=countryconfig
+      set monitoring_countryconfig_email_url. When monitoring_host_path_base is set, monitoring_storage_node is required.
+    quiet: true
+
+- name: Check that the cluster is reachable
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Node
+  register: monitoring_nodes
+  failed_when: monitoring_nodes.resources | length == 0
+
+- name: Create namespace {{ monitoring_namespace }}
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ monitoring_namespace }}"
+        labels:
+          # Collectors need hostPath mounts and run as root, see docs/monitoring/README.md "Security"
+          pod-security.kubernetes.io/enforce: privileged
+          pod-security.kubernetes.io/audit: baseline
+          pod-security.kubernetes.io/warn: baseline
+
+# Directory of rule files added per environment, next to the default rules of this repository.
+# Same convention as environments/<env>/traefik.
+- name: Locate alert rules
+  ansible.builtin.set_fact:
+    monitoring_default_rules_dir: "{{ playbook_dir }}/files/monitoring/rules"
+    monitoring_env_dir: "{{ playbook_dir }}/../../environments/{{ kube_cluster_env | default('') }}/monitoring"
+    monitoring_env_rules_dir: "{{ playbook_dir }}/../../environments/{{ kube_cluster_env | default('') }}/monitoring/rules"
+
+# monitoring_volumes: claim (PVC name), path (sub directory), size, uid (owner of the data, the pods do not run as root)
+- name: Define volumes
+  ansible.builtin.set_fact:
+    monitoring_volumes:
+      - {claim: monitoring-prometheus-server, path: prometheus, size: "{{ monitoring_prometheus_storage_size }}", uid: 65534}
+      - {claim: storage-prometheus-alertmanager-0, path: alertmanager, size: "{{ monitoring_alertmanager_storage_size }}", uid: 65534}
+      - {claim: storage-loki-0, path: loki, size: "{{ monitoring_loki_storage_size }}", uid: 10001}
+      - {claim: jaeger-badger, path: jaeger, size: "{{ monitoring_jaeger_storage_size }}", uid: 10001}
+      - {claim: monitoring-grafana, path: grafana, size: "{{ monitoring_grafana_storage_size }}", uid: 472}
+    # StorageClass for the chart-created claims, null = default class of the cluster
+    monitoring_effective_storage_class: >-
+      {{ 'monitoring-hostpath' if monitoring_host_path_base | length > 0
+         else (monitoring_storage_class if monitoring_storage_class | length > 0 else none) }}
+
+- name: Define storage class values for the charts
+  ansible.builtin.set_fact:
+    # Chart values: the key must be left out, not null, when no class is set (chart schemas reject null)
+    monitoring_sc_values: "{{ {'storageClass': monitoring_effective_storage_class} if monitoring_effective_storage_class else {} }}"
+    monitoring_scname_values: "{{ {'storageClassName': monitoring_effective_storage_class} if monitoring_effective_storage_class else {} }}"

@@ -1,0 +1,142 @@
+# OpenTelemetry Collector "gateway": the single endpoint applications send OTLP to
+# (otel-gateway.monitoring.svc:4317 gRPC, :4318 HTTP). Replaces the previous collector that exported to the Elastic APM server.
+#
+#   traces  -> Jaeger (and spanmetrics, which turns spans into request/error/latency metrics for Prometheus)
+#   metrics -> Prometheus (OTLP endpoint)
+#   logs    -> Loki (OTLP endpoint), plus Kubernetes events
+#
+# Same image and the same span rewrites as packages/toolkit/.../charts-values/opentelemetry/values.yaml in opencrvs-core.
+fullnameOverride: otel-gateway
+mode: deployment
+replicaCount: 1
+
+image:
+  repository: otel/opentelemetry-collector-k8s
+
+presets:
+  # Kubernetes events (BackOff, Failed, Killing, ...) as log records in Loki
+  kubernetesEvents:
+    enabled: true
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8888"
+
+ports:
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+  metrics:
+    enabled: true
+
+config:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: ${env:MY_POD_IP}:4317
+        http:
+          endpoint: ${env:MY_POD_IP}:4318
+          cors:
+            # Browser SDK (OpenTelemetry JS) support: set monitoring_otlp_cors_origins to the client URLs
+            allowed_origins: []
+    prometheus: null
+    jaeger: null
+    zipkin: null
+
+  processors:
+    batch:
+      timeout: 15s
+      send_batch_size: 1024
+
+    memory_limiter:
+      check_interval: 5s
+      limit_percentage: 80
+      spike_limit_percentage: 25
+
+    transform/traces:
+      error_mode: ignore
+      trace_statements:
+        # Start with the raw path.
+        - set(span.attributes["http.route"], span.attributes["url.path"]) where resource.attributes["service.name"] == "traefik" and span.attributes["url.path"] != nil
+
+        # Match getTracePath(): collapse repeated slashes.
+        - replace_pattern(span.attributes["http.route"], "/+", "/") where resource.attributes["service.name"] == "traefik" and span.attributes["http.route"] != nil
+
+        # Match getTracePath(): replace dynamic-looking segments with "#".
+        - replace_pattern(span.attributes["http.route"], "/([^/]*\\.[^/]*|[0-9]+|[0-9a-fA-F]{24}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})(/|$)", "/#$$2") where resource.attributes["service.name"] == "traefik" and span.attributes["http.route"] != nil
+
+        # Concatenate Request method and normalized URL to conform same format as NodeJs.
+        - set(span.name, Concat([span.attributes["http.request.method"], span.attributes["http.route"]], " ")) where resource.attributes["service.name"] == "traefik" and span.attributes["http.request.method"] != nil and span.attributes["http.route"] != nil
+
+        # Kept from the Elastic APM setup, harmless for Jaeger.
+        - delete_key(resource.attributes, "telemetry.sdk.language") where resource.attributes["service.name"] == "traefik"
+
+        # Nginx OTEL module uses older HTTP semantic convention names, so build the span name from http.method and http.route.
+        - set(span.name, Concat([span.attributes["http.method"], span.attributes["http.route"]], " ")) where (resource.attributes["service.name"] == "opencrvs_client" or resource.attributes["service.name"] == "opencrvs_login") and span.attributes["http.method"] != nil and span.attributes["http.route"] != nil
+
+    # Kubernetes events come from the k8sobjects receiver without a service name. Give them one,
+    # so they are found with {service_name="kubernetes-events"} in Loki.
+    transform/events:
+      error_mode: ignore
+      log_statements:
+        - context: resource
+          statements:
+            - set(resource.attributes["service.name"], "kubernetes-events") where resource.attributes["service.name"] == nil
+
+  connectors:
+    spanmetrics:
+      namespace: traces.span.metrics
+      aggregation_temporality: AGGREGATION_TEMPORALITY_CUMULATIVE
+      metrics_flush_interval: 15s
+      histogram:
+        explicit:
+          buckets: [5ms, 25ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s]
+      dimensions:
+        - name: http.request.method
+        - name: http.response.status_code
+        - name: http.route
+      # Bound the number of series: URLs with ids are collapsed by transform/traces for traefik
+      aggregation_cardinality_limit: 5000
+
+  exporters:
+    otlp/jaeger:
+      endpoint: jaeger:4317
+      tls:
+        insecure: true
+    otlphttp/prometheus:
+      endpoint: http://prometheus-server/api/v1/otlp
+      tls:
+        insecure: true
+    otlphttp/loki:
+      endpoint: http://loki:3100/otlp
+      tls:
+        insecure: true
+
+  service:
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, transform/traces, batch]
+        exporters: [otlp/jaeger, spanmetrics]
+      metrics:
+        receivers: [otlp, spanmetrics]
+        processors: [memory_limiter, batch]
+        exporters: [otlphttp/prometheus]
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, transform/events, batch]
+        exporters: [otlphttp/loki]

@@ -1,0 +1,79 @@
+# jaegertracing/jaeger (Jaeger v2) all-in-one: OTLP collector + query UI + storage in one pod.
+# Traces are stored in Badger (embedded key-value store) on a persistent volume, 1 replica.
+# Scale-out later: switch jaeger_storage to Elasticsearch/OpenSearch/Cassandra, see docs/monitoring/README.md.
+fullnameOverride: jaeger
+storage:
+  type: memory   # only used by the maintenance jobs of the chart, which are not deployed
+
+jaeger:
+  replicas: 1
+  podSecurityContext:
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 768Mi}
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8888"
+  # PVC "jaeger-badger" is created by tasks/monitoring/jaeger.yml
+  extraVolumes:
+    - name: badger
+      persistentVolumeClaim:
+        claimName: jaeger-badger
+  extraVolumeMounts:
+    - name: badger
+      mountPath: /badger
+
+userconfig:
+  service:
+    extensions: [jaeger_storage, jaeger_query, healthcheckv2]
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [batch]
+        exporters: [jaeger_storage_exporter]
+    telemetry:
+      resource:
+        service.name: jaeger
+      metrics:
+        level: normal
+        readers:
+          - pull:
+              exporter:
+                prometheus:
+                  host: 0.0.0.0
+                  port: 8888
+      logs:
+        level: info
+  extensions:
+    healthcheckv2:
+      use_v2: true
+      http:
+        endpoint: 0.0.0.0:13133
+    jaeger_query:
+      storage:
+        traces: primary_store
+    jaeger_storage:
+      backends:
+        primary_store:
+          badger:
+            directories:
+              keys: /badger/keys
+              values: /badger/values
+            ephemeral: false
+            ttl:
+              spans: 168h
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+  processors:
+    batch: {}
+  exporters:
+    jaeger_storage_exporter:
+      trace_storage: primary_store

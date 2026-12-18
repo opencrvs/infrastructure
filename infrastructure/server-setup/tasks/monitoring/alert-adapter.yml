@@ -1,0 +1,82 @@
+# Adapter between Alertmanager and countryconfig (monitoring_alert_delivery: countryconfig).
+# Alertmanager posts its own JSON, countryconfig /email expects {subject, html, from, to}.
+# The script (files/monitoring/alert-adapter.py) runs from a ConfigMap in the stock python image.
+- name: Create the adapter script ConfigMap
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: alert-adapter
+        namespace: "{{ monitoring_namespace }}"
+      data:
+        alert-adapter.py: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/alert-adapter.py') }}"
+
+- name: Deploy the adapter
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      - apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: alert-adapter
+          namespace: "{{ monitoring_namespace }}"
+          labels: {app: alert-adapter}
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: alert-adapter}
+          template:
+            metadata:
+              labels: {app: alert-adapter}
+              annotations:
+                # restart the pod when the script changes
+                checksum/script: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/monitoring/alert-adapter.py') | hash('sha256') }}"
+            spec:
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 65534
+                seccompProfile: {type: RuntimeDefault}
+              containers:
+                - name: adapter
+                  image: python:3.13-alpine
+                  command: ["python3", "-u", "/app/alert-adapter.py"]
+                  env:
+                    - {name: TARGET_URL, value: "{{ monitoring_countryconfig_email_url }}"}
+                    - {name: DOMAIN, value: "{{ monitoring_domain }}"}
+                    - {name: SENDER_EMAIL_ADDRESS, value: "{{ smtp_from | default(alert_email) }}"}
+                    - {name: ALERT_EMAIL, value: "{{ alert_email }}"}
+                    - {name: GRAFANA_URL, value: "{{ ('https://' ~ monitoring_grafana_host) if monitoring_grafana_host | length > 0 else '' }}"}
+                    - {name: RUNBOOK_URL, value: "{{ monitoring_runbook_url }}"}
+                  ports:
+                    - {containerPort: 8080, name: http}
+                  readinessProbe:
+                    httpGet: {path: /, port: http}
+                  livenessProbe:
+                    httpGet: {path: /, port: http}
+                    initialDelaySeconds: 10
+                  resources:
+                    requests: {cpu: 10m, memory: 32Mi}
+                    limits: {memory: 128Mi}
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                    readOnlyRootFilesystem: true
+                    capabilities: {drop: [ALL]}
+                  volumeMounts:
+                    - {name: script, mountPath: /app, readOnly: true}
+              volumes:
+                - name: script
+                  configMap:
+                    name: alert-adapter
+      - apiVersion: v1
+        kind: Service
+        metadata:
+          name: alert-adapter
+          namespace: "{{ monitoring_namespace }}"
+        spec:
+          selector: {app: alert-adapter}
+          ports:
+            - {name: http, port: 8080, targetPort: http}
+    wait: true
+    wait_timeout: 180

@@ -1,0 +1,20 @@
+# Application alert, ported from the Kibana APM rule "Error in service" (apm.error_rate, threshold 1 in 5 minutes).
+#
+# The OpenTelemetry Collector gateway turns spans into metrics with the spanmetrics connector, so
+# traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"} counts spans that ended in error.
+# Client spans are excluded: a failing downstream call is reported by the service that fails.
+groups:
+  - name: opencrvs-services
+    interval: 1m
+    rules:
+      - alert: ErrorInService
+        expr: |
+          sum by (service_name) (
+            increase(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR", span_kind!="SPAN_KIND_CLIENT"}[5m])
+          ) >= 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "Errors in service {{ $labels.service_name }}"
+          description: "Service {{ $labels.service_name }} reported {{ $value | printf \"%.0f\" }} failed requests in the last 5 minutes."
+          runbook: "error-in-service"
