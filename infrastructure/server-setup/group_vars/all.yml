@@ -97,7 +97,7 @@ helm_version: "3.22.0-1"
 helm_diff_plugin_version: "v3.15.10"
 
 # Certificate manager chart version
-cert_manager_version: "v1.21.0"
+cert_manager_version: "v1.22.0"
 
 # Traefik ingress controller chart version (OCI chart on ghcr.io)
 # Values are read from environments/<env>/traefik/values.yaml
