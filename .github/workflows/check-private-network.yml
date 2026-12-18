@@ -14,6 +14,9 @@ on:
     inputs:
       environment:
         type: string
+permissions:
+  contents: read
+
 jobs:
   check-private-network:
     # Fails when the environment can be reached from the public internet,
