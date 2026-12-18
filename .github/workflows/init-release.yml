@@ -48,6 +48,9 @@ env:
 jobs:
   release_workflow:
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      TARGET_BRANCH: ${{ inputs.target_branch }}
     steps:
       - name: Work out the release line
         id: line

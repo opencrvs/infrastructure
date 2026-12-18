@@ -39,12 +39,14 @@
 
 - name: Remove mismatched Helm diff plugin
   ansible.builtin.command: helm plugin remove diff
+  become: yes
   when:
     - installed_helm_diff_plugin_version.rc == 0
     - helm_diff_plugin_version not in installed_helm_diff_plugin_version.stdout
 
 - name: Install Helm diff plugin
   ansible.builtin.command: helm plugin install https://github.com/databus23/helm-diff --version {{ helm_diff_plugin_version }}
+  become: yes
   when: >
     installed_helm_diff_plugin_version.rc != 0 or
     helm_diff_plugin_version not in installed_helm_diff_plugin_version.stdout

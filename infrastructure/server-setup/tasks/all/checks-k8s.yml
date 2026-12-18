@@ -96,12 +96,14 @@
     - name: Extract pluto
       ansible.builtin.unarchive:
         src: "/tmp/pluto.tar.gz"
-        dest: "/tmp/"
+        dest: /usr/local/bin/
+        include: [pluto]
         remote_src: yes
+      become: yes
 
     - name: Check for deprecated APIs
       ansible.builtin.shell: |
-        /tmp/pluto detect-all-in-cluster --target-versions k8s=v{{ kube_target_version }} -o wide
+        /usr/local/bin/pluto detect-all-in-cluster --target-versions k8s=v{{ kube_target_version }} -o wide
       register: pluto_check
       changed_when: false
       failed_when: false

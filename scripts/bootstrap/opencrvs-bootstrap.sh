@@ -199,11 +199,12 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 download_script create-provision-user.sh "$CREATE_PROVISION_USER_SHA256"
 download_script node-runner.sh "$NODE_RUNNER_SHA256"
 
-"$WORK_DIR/create-provision-user.sh" --ssh-public-key "$SSH_PUBLIC_KEY"
+bash "$WORK_DIR/create-provision-user.sh" --ssh-public-key "$SSH_PUBLIC_KEY"
 # The token is passed in the environment of the runner script, not as an option.
-[ "x$ENABLE_RUNNER" == "xtrue" ] && GITHUB_TOKEN="$GITHUB_TOKEN" "$WORK_DIR/node-runner.sh" --env "${ENV}" \
-                                                        --owner "${GITHUB_OWNER}" \
-                                                        --repo "${REPO_NAME}"
+[ "x$ENABLE_RUNNER" == "xtrue" ] && GITHUB_TOKEN="$GITHUB_TOKEN" \
+bash "$WORK_DIR/node-runner.sh" --env "${ENV}" \
+                                --owner "${GITHUB_OWNER}" \
+                                --repo "${REPO_NAME}"
 
 echo ""
 sudo [ -f "/home/$PROVISION_USER/.ssh/id_ed25519.pub" ] && \
