@@ -13,6 +13,10 @@ on:
 env:
   DEPENDENCIES_CHART_VERSION: "v2.1.5"
   TRAEFIK_CHART_VERSION: "41.0.2"
+  OTEL_COLLECTOR_CHART_VERSION: "0.184.3"
+permissions:
+  contents: read
+
 jobs:
   approve:
     environment: ${{ inputs.environment }}
@@ -97,10 +101,9 @@ jobs:
       - name: Install OpenTelemetry Collector
         run: |
           [ ! -f environments/${ENV}/opentelemetry/values.yaml ] && echo "No OpenTelemetry values.yaml found for environment ${ENV}, skipping installation" && exit 0
-          helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts || true
           touch environments/${ENV}/opentelemetry/values.override.yaml
-          helm upgrade --install opentelemetry-collector open-telemetry/opentelemetry-collector \
-            --namespace traefik \
+          helm upgrade --install opentelemetry-collector oci://ghcr.io/open-telemetry/opentelemetry-helm-charts/opentelemetry-collector \
+            --version "${OTEL_COLLECTOR_CHART_VERSION}" \
             --create-namespace \
             --namespace "opencrvs-deps-${ENV}" \
             --set image.repository="otel/opentelemetry-collector-k8s" \
