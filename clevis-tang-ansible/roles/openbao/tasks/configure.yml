@@ -1,0 +1,46 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# Most settings only take effect after a restart, and a restart seals OpenBao.
+# The unseal key shares are held by people, so the role reports the state at the
+# end (status.yml) and never tries to unseal.
+- name: Write the OpenBao configuration
+  ansible.builtin.template:
+    src: openbao.hcl.j2
+    dest: "{{ openbao_config_dir }}/openbao.hcl"
+    owner: root
+    group: "{{ openbao_group }}"
+    mode: "0640"
+  notify: Restart openbao
+
+# bao reads BAO_ADDR and BAO_CACERT, so admins can run `bao status` right after login.
+- name: Point the bao CLI at this server
+  ansible.builtin.template:
+    src: openbao-profile.sh.j2
+    dest: /etc/profile.d/openbao.sh
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Allow the OpenBao API port
+  when: openbao_firewall_sources | length > 0
+  block:
+    - name: Install UFW
+      ansible.builtin.apt:
+        name: ufw
+        state: present
+
+    - name: Allow OpenBao from the configured sources
+      community.general.ufw:
+        rule: allow
+        proto: tcp
+        port: "{{ openbao_api_port | string }}"
+        from_ip: "{{ item }}"
+        comment: OpenBao API (clevis-tang-ansible)
+      loop: "{{ openbao_firewall_sources }}"

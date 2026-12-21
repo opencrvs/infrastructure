@@ -1,0 +1,76 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# --- Package ----------------------------------------------------------------
+# Version of the .deb from https://github.com/openbao/openbao/releases. When
+# changing it, replace openbao_deb_sha256 with the values of the release's
+# checksums.txt (see vars/main.yml).
+openbao_version: "2.7.4"
+
+# Where the downloaded package is kept.
+openbao_download_dir: /var/cache/openbao
+
+# --- Listeners and addresses --------------------------------------------------
+openbao_listen_address: "0.0.0.0"
+openbao_api_port: 8200
+openbao_cluster_port: 8201
+
+# Address clients (and this host's own health check) use to reach OpenBao. It
+# ends up in api_addr/cluster_addr and in the certificate's subject alternative
+# names, so it must be a name or IP that clients will actually use.
+# The fallbacks matter: a host without a default route has no ansible_default_ipv4.
+openbao_advertise_host: "{{ (ansible_facts['default_ipv4'] | default({})).get('address') | default(ansible_host | default(inventory_hostname), true) }}"
+
+# Raft node id. Keep it stable: it is stored in the Raft data directory.
+openbao_node_id: "{{ inventory_hostname }}"
+
+openbao_ui: true
+openbao_log_level: info
+
+# --- Paths -------------------------------------------------------------------
+openbao_config_dir: /etc/openbao
+openbao_base_dir: /opt/openbao
+openbao_data_dir: "{{ openbao_base_dir }}/data"
+openbao_tls_dir: "{{ openbao_base_dir }}/tls"
+
+# --- TLS -----------------------------------------------------------------------
+# selfsigned: the role creates a key and a self-signed certificate on the host and
+#             renews it before it expires. Fine for a test VM; clients must trust
+#             the certificate itself (it is copied to the controller, see below).
+# provided:   the role installs a certificate and key you supply from the
+#             controller. Use this with an internal CA for anything real.
+openbao_tls_mode: selfsigned
+
+# selfsigned
+openbao_tls_validity_days: 365
+openbao_tls_renew_before_days: 30
+# Extra subject alternative names, e.g. ["DNS:bao.example.org"]. localhost,
+# 127.0.0.1, the host name and openbao_advertise_host are always included.
+openbao_tls_extra_sans: []
+
+# provided: files on the controller. Keep them outside this repository.
+openbao_tls_cert_src: ""
+openbao_tls_key_src: ""
+
+# CA file the host uses to verify OpenBao for its own health check and for the
+# BAO_CACERT variable of /etc/profile.d/openbao.sh. The self-signed certificate
+# is its own CA. In "provided" mode point this at your CA bundle (it must
+# exist on the host; the role does not copy it).
+openbao_tls_ca_file: "{{ openbao_tls_dir }}/tls.crt"
+
+# --- Firewall ------------------------------------------------------------------
+# Sources (CIDRs) allowed to reach openbao_api_port. Empty: the firewall is not
+# touched. Only allow rules are added; UFW is never enabled and its default
+# policy is never changed. The cluster port stays closed (single node).
+openbao_firewall_sources: []
+
+# --- Controller-side output ------------------------------------------------------
+# Directory on the controller that receives the public TLS certificate (selfsigned
+# mode), so clients and External Secrets Operator can trust it. Empty: do not copy.
+openbao_publish_dir: "{{ playbook_dir }}/artifacts"

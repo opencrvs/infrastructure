@@ -1,0 +1,35 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# Not meant to be overridden per host.
+
+openbao_user: openbao
+openbao_group: openbao
+
+openbao_arch_map:
+  x86_64: amd64
+  aarch64: arm64
+openbao_arch: "{{ openbao_arch_map[ansible_facts['architecture']] | default('') }}"
+
+# SHA-256 of the release packages, copied from the checksums.txt of the release
+# (https://github.com/openbao/openbao/releases/tag/v<version>). Keys are the
+# package architectures. A version without an entry here is refused.
+openbao_deb_sha256_by_version:
+  "2.7.4":
+    amd64: 7798f67147dbde874f3169ded29fa1fb9978034a5eda2f03c190e2f8e4361816
+    arm64: c501729c5ce7f585672657e6ca47f7d04af07c87d51ea2268e3ebbf4c5ca62a1
+
+openbao_deb_filename: "openbao_{{ openbao_version }}_linux_{{ openbao_arch }}.deb"
+openbao_deb_url: "https://github.com/openbao/openbao/releases/download/v{{ openbao_version }}/{{ openbao_deb_filename }}"
+
+openbao_api_addr: "https://{{ openbao_advertise_host }}:{{ openbao_api_port }}"
+openbao_cluster_addr: "https://{{ openbao_advertise_host }}:{{ openbao_cluster_port }}"
+
+openbao_tls_cert_file: "{{ openbao_tls_dir }}/tls.crt"
+openbao_tls_key_file: "{{ openbao_tls_dir }}/tls.key"

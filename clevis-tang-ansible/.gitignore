@@ -1,0 +1,11 @@
+# Public material fetched from the hosts (Tang thumbprints, OpenBao TLS certificate)
+artifacts/
+
+# Tang private keys must never land in git. Back them up offline.
+*.jwk
+
+*.retry
+.ansible/
+
+# The repo-wide "vars" ignore rule must not hide the role variables (pinned checksums).
+!vars/

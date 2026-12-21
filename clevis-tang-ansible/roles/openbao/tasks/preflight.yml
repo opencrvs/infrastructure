@@ -1,0 +1,45 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+- name: Check that the OS, the architecture and the version are supported
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+      - openbao_arch | length > 0
+      - openbao_version in openbao_deb_sha256_by_version
+      - openbao_arch in openbao_deb_sha256_by_version[openbao_version]
+      - openbao_tls_mode in ['selfsigned', 'provided']
+    fail_msg: >-
+      The openbao role needs Debian or Ubuntu on x86_64 or aarch64, and a
+      openbao_version that has a SHA-256 in vars/main.yml for that architecture.
+    quiet: true
+
+- name: Check the supplied certificate
+  ansible.builtin.assert:
+    that:
+      - openbao_tls_cert_src | length > 0
+      - openbao_tls_key_src | length > 0
+    fail_msg: "openbao_tls_mode=provided needs openbao_tls_cert_src and openbao_tls_key_src."
+    quiet: true
+  when: openbao_tls_mode == 'provided'
+
+# A wrong clock breaks certificate validity, leases and tokens. It is only a
+# warning: a host without internet access (a lab VM) can not sync.
+- name: Read the clock synchronisation state
+  ansible.builtin.command: timedatectl show --property=NTPSynchronized --value
+  register: openbao_ntp_synchronized
+  changed_when: false
+  failed_when: false
+
+- name: Warn about an unsynchronised clock
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: the clock of this host is not synchronised ({{ ansible_facts['date_time']['iso8601'] }}).
+      Certificates, tokens and leases depend on correct time. Fix NTP before relying on this OpenBao.
+  when: openbao_ntp_synchronized.stdout | default('') | trim == 'no'

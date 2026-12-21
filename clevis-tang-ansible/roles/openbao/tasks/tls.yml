@@ -1,0 +1,122 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+- name: Create the OpenBao directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ openbao_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ openbao_config_dir }}", owner: root, mode: "0750" }
+    - { path: "{{ openbao_base_dir }}", owner: root, mode: "0755" }
+    - { path: "{{ openbao_data_dir }}", owner: "{{ openbao_user }}", mode: "0700" }
+    # The certificate is public and the key is 0600, so the directory can be
+    # listed. That lets admins use the certificate as BAO_CACERT.
+    - { path: "{{ openbao_tls_dir }}", owner: "{{ openbao_user }}", mode: "0755" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create a self-signed certificate
+  when: openbao_tls_mode == 'selfsigned'
+  block:
+    - name: Collect the subject alternative names
+      ansible.builtin.set_fact:
+        openbao_tls_sans: >-
+          {{
+            (['DNS:localhost', 'IP:127.0.0.1', 'IP:::1',
+              'DNS:' ~ ansible_facts['hostname'],
+              ('IP:' if openbao_advertise_host is match('^[0-9.]+$|^[0-9a-fA-F:]+:[0-9a-fA-F:]*$') else 'DNS:') ~ openbao_advertise_host]
+             + openbao_tls_extra_sans) | unique
+          }}
+
+    - name: Create the private key
+      community.crypto.openssl_privatekey:
+        path: "{{ openbao_tls_key_file }}"
+        type: ECC
+        curve: secp384r1
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_group }}"
+        mode: "0600"
+      notify: Reload openbao
+
+    - name: Look for an existing certificate
+      ansible.builtin.stat:
+        path: "{{ openbao_tls_cert_file }}"
+      register: openbao_tls_cert_stat
+
+    # A certificate that can not be parsed (corrupt, or left by something else)
+    # does not stop the role: no valid_at result means it gets reissued below.
+    - name: Check whether the certificate expires soon
+      community.crypto.x509_certificate_info:
+        path: "{{ openbao_tls_cert_file }}"
+        valid_at:
+          renew: "+{{ openbao_tls_renew_before_days }}d"
+      register: openbao_tls_cert_info
+      failed_when: false
+      when: openbao_tls_cert_stat.stat.exists
+
+    # Computes the CSR in memory and writes nothing, but reports "changed" when
+    # it is not given the previous CSR. The certificate task below does the
+    # real change detection.
+    - name: Create the certificate signing request
+      changed_when: false
+      community.crypto.openssl_csr_pipe:
+        privatekey_path: "{{ openbao_tls_key_file }}"
+        common_name: "{{ openbao_advertise_host }}"
+        organization_name: OpenBao
+        subject_alt_name: "{{ openbao_tls_sans }}"
+        basic_constraints:
+          - "CA:TRUE"
+        basic_constraints_critical: true
+        key_usage:
+          - digitalSignature
+          - keyCertSign
+        key_usage_critical: true
+        extended_key_usage:
+          - serverAuth
+      register: openbao_tls_csr
+
+    # The certificate is reissued when the key or the names change, when it is
+    # within openbao_tls_renew_before_days of its end, or when it is unreadable.
+    - name: Create the certificate
+      community.crypto.x509_certificate:
+        path: "{{ openbao_tls_cert_file }}"
+        csr_content: "{{ openbao_tls_csr.csr }}"
+        privatekey_path: "{{ openbao_tls_key_file }}"
+        provider: selfsigned
+        selfsigned_not_after: "+{{ openbao_tls_validity_days }}d"
+        force: "{{ openbao_tls_cert_stat.stat.exists and not (openbao_tls_cert_info.valid_at.renew | default(false)) }}"
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_group }}"
+        mode: "0644"
+      notify: Reload openbao
+
+- name: Install the supplied certificate
+  when: openbao_tls_mode == 'provided'
+  block:
+    - name: Copy the certificate
+      ansible.builtin.copy:
+        src: "{{ openbao_tls_cert_src }}"
+        dest: "{{ openbao_tls_cert_file }}"
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_group }}"
+        mode: "0644"
+      notify: Reload openbao
+
+    - name: Copy the private key
+      ansible.builtin.copy:
+        src: "{{ openbao_tls_key_src }}"
+        dest: "{{ openbao_tls_key_file }}"
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_group }}"
+        mode: "0600"
+      diff: false
+      notify: Reload openbao

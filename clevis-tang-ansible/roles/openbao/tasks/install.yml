@@ -1,0 +1,47 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+- name: Install the prerequisites
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - openssl
+      # community.crypto runs on the host
+      - python3-cryptography
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the download directory
+  ansible.builtin.file:
+    path: "{{ openbao_download_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# get_url verifies the SHA-256 and does not download again when it matches.
+- name: Download the OpenBao package
+  ansible.builtin.get_url:
+    url: "{{ openbao_deb_url }}"
+    dest: "{{ openbao_download_dir }}/{{ openbao_deb_filename }}"
+    checksum: "sha256:{{ openbao_deb_sha256_by_version[openbao_version][openbao_arch] }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+# The package does not start the service. Its postinst also writes a self-signed
+# certificate without subject alternative names; tls.yml replaces it.
+# force-confold keeps our openbao.hcl when the package is upgraded.
+- name: Install the OpenBao package
+  ansible.builtin.apt:
+    deb: "{{ openbao_download_dir }}/{{ openbao_deb_filename }}"
+    state: present
+    dpkg_options: force-confold,force-confdef
+  notify: Restart openbao
