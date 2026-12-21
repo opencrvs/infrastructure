@@ -11,7 +11,7 @@ on:
         options:
           - ""
 env:
-  DEPENDENCIES_CHART_VERSION: "v2.1.5"
+  DEPENDENCIES_CHART_VERSION: "v2.1.6"
   TRAEFIK_CHART_VERSION: "41.0.2"
   OTEL_COLLECTOR_CHART_VERSION: "0.184.3"
 permissions:
