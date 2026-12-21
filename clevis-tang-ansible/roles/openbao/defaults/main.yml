@@ -62,6 +62,32 @@ openbao_tls_key_src: ""
 # exist on the host; the role does not copy it).
 openbao_tls_ca_file: "{{ openbao_tls_dir }}/tls.crt"
 
+# --- Seal ----------------------------------------------------------------------
+# shamir: OpenBao is unsealed by hand with key shares after every restart.
+# static: OpenBao unseals itself at start with a 32-byte key. The role keeps the key
+#         as a systemd encrypted credential on the host (see README.md, "Auto-unseal").
+#         Whoever is root on the host can unseal this OpenBao, and the key must be
+#         backed up offline: without it the data cannot be recovered, snapshots included.
+# Going back from static to shamir is not done by this role.
+openbao_seal: shamir
+
+# static only. Permanent label of the key, written to the configuration. It must
+# keep naming the same key for as long as the data is sealed with it.
+openbao_seal_static_key_id: seal-key-1
+
+# static only. How systemd-creds protects the key on the host (--with-key):
+# auto (the TPM2 chip if there is one, else a key on the host's disk), host, tpm2 or host+tpm2.
+# Without a TPM2 chip the protection is weak: the host key lies on the same disk.
+openbao_seal_credential_protection: auto
+
+# static only. To rebuild a host from a backup, give the backup file here (on the
+# controller, outside this repository), see openbao-backup-seal-key.yml. The key is
+# only created or restored when the host has none; an existing key is never replaced.
+openbao_seal_static_key_restore_file: ""
+
+# Directory on the controller that receives the seal key backup (openbao-backup-seal-key.yml).
+openbao_seal_backup_dest: ""
+
 # --- Firewall ------------------------------------------------------------------
 # Sources (CIDRs) allowed to reach openbao_api_port. Empty: the firewall is not
 # touched. Only allow rules are added; UFW is never enabled and its default

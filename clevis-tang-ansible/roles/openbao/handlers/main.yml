@@ -10,7 +10,9 @@
 # The order matters: after a restart the reload finds a running service, so
 # a first run (service not started yet) does not fail on it.
 
-# A restart seals OpenBao; it has to be unsealed by hand afterwards.
+# A restart seals OpenBao. With openbao_seal=static it unseals itself again (or, right
+# after a migration from Shamir, waits for `unseal -migrate`); with shamir it has to be
+# unsealed by hand afterwards.
 - name: Restart openbao
   ansible.builtin.systemd_service:
     name: openbao

@@ -1,0 +1,90 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# Entry point: openbao-backup-seal-key.yml (tasks_from: backup_seal_key)
+# The file is the seal key itself: whoever has it and a Raft snapshot can read the
+# vault. It is written as one line of base64 text, so it fits a password manager
+# or a printout.
+- name: Check the backup destination
+  ansible.builtin.assert:
+    that:
+      - openbao_seal_backup_dest | length > 0
+      - not ((openbao_seal_backup_dest | realpath) is match((playbook_dir | realpath) ~ '(/|$)'))
+    fail_msg: >-
+      Pass -e openbao_seal_backup_dest=/some/path. It must be outside this repository:
+      the file is the key to the vault.
+    quiet: true
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Look for the seal key
+  ansible.builtin.stat:
+    path: "{{ openbao_seal_credential_file }}"
+  register: openbao_seal_credential_to_back_up
+
+- name: Check that there is a seal key to back up
+  ansible.builtin.assert:
+    that: openbao_seal_credential_to_back_up.stat.exists
+    fail_msg: >-
+      {{ openbao_seal_credential_file }} does not exist. Run the openbao role with
+      openbao_seal=static first.
+    quiet: true
+
+- name: Create the backup directory on the controller
+  ansible.builtin.file:
+    path: "{{ openbao_seal_backup_dest }}/{{ inventory_hostname }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+
+# The plaintext goes to /run (a tmpfs) and is removed in the end, also on a failure.
+- name: Fetch the seal key
+  block:
+    - name: Decrypt the seal key into a temporary file in memory
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          umask 077
+          systemd-creds decrypt --name={{ openbao_seal_credential_name }} {{ openbao_seal_credential_file }} - \
+            | base64 > /run/openbao-seal-backup.b64
+        executable: /bin/bash
+      changed_when: false
+      # decrypting changes nothing, and the fetch below needs the file also with --check
+      check_mode: false
+
+    - name: Fetch it
+      ansible.builtin.fetch:
+        src: /run/openbao-seal-backup.b64
+        dest: "{{ openbao_seal_backup_dest }}/{{ inventory_hostname }}/openbao-{{ openbao_seal_static_key_id }}.b64"
+        flat: true
+      diff: false
+  always:
+    - name: Remove the temporary file
+      ansible.builtin.file:
+        path: /run/openbao-seal-backup.b64
+        state: absent
+
+- name: Restrict the permissions of the fetched key
+  ansible.builtin.file:
+    path: "{{ openbao_seal_backup_dest }}/{{ inventory_hostname }}/openbao-{{ openbao_seal_static_key_id }}.b64"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+
+- name: Remind about the offline copy
+  ansible.builtin.debug:
+    msg: >-
+      Seal key saved to
+      {{ openbao_seal_backup_dest }}/{{ inventory_hostname }}/openbao-{{ openbao_seal_static_key_id }}.b64.
+      Move it to offline storage, apart from the recovery keys and the Raft snapshots.
+      To restore on a new host set
+      openbao_seal_static_key_restore_file={{ openbao_seal_backup_dest }}/{{ inventory_hostname }}/openbao-{{ openbao_seal_static_key_id }}.b64
+      and keep openbao_seal_static_key_id={{ openbao_seal_static_key_id }}.

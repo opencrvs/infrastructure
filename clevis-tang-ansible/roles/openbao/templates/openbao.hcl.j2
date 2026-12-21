@@ -23,3 +23,13 @@ listener "tcp" {
   tls_key_file    = "{{ openbao_tls_key_file }}"
   tls_min_version = "tls12"
 }
+{% if openbao_seal == 'static' %}
+
+# Auto-unseal. Keep this block for as long as the data is sealed with the key:
+# OpenBao refuses to start without it. The key is a systemd credential, see
+# the unit drop-in {{ openbao_seal_dropin_file }}.
+seal "static" {
+  current_key_id = "{{ openbao_seal_static_key_id }}"
+  current_key    = "file://{{ openbao_seal_key_file }}"
+}
+{% endif %}

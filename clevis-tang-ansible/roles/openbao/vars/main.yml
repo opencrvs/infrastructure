@@ -20,3 +20,11 @@ openbao_cluster_addr: "https://{{ openbao_advertise_host }}:{{ openbao_cluster_p
 
 openbao_tls_cert_file: "{{ openbao_tls_dir }}/tls.crt"
 openbao_tls_key_file: "{{ openbao_tls_dir }}/tls.key"
+
+# Static seal key. The encrypted credential is on disk, systemd decrypts it into
+# a private tmpfs for the service only (the credential name is part of the
+# encrypted file, so it must stay the same).
+openbao_seal_credential_name: seal-key
+openbao_seal_credential_file: "{{ openbao_config_dir }}/seal-static.cred"
+openbao_seal_key_file: "/run/credentials/openbao.service/{{ openbao_seal_credential_name }}"
+openbao_seal_dropin_file: /etc/systemd/system/openbao.service.d/seal.conf

@@ -16,6 +16,9 @@
 - name: Prepare the directories and the TLS certificate
   ansible.builtin.import_tasks: tls.yml
 
+- name: Set up the seal
+  ansible.builtin.import_tasks: seal.yml
+
 - name: Configure OpenBao
   ansible.builtin.import_tasks: configure.yml
 

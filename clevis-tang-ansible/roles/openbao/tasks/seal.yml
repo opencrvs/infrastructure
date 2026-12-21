@@ -1,0 +1,78 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# The static seal key is 32 random bytes. It is made on the host and goes straight
+# into an encrypted systemd credential, so the plaintext never reaches the disk, the
+# controller or the Ansible output. An existing credential is never replaced.
+- name: Set up the static seal key
+  when: openbao_seal == 'static'
+  block:
+    - name: Create the unit drop-in directory
+      ansible.builtin.file:
+        path: "{{ openbao_seal_dropin_file | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the seal key
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          umask 077
+          openssl rand 32 | systemd-creds encrypt --name={{ openbao_seal_credential_name }} \
+            --with-key={{ openbao_seal_credential_protection }} - {{ openbao_seal_credential_file }}.new
+          mv {{ openbao_seal_credential_file }}.new {{ openbao_seal_credential_file }}
+        executable: /bin/bash
+        creates: "{{ openbao_seal_credential_file }}"
+      when: openbao_seal_static_key_restore_file | length == 0
+
+    # The backup file holds the key as base64 text (see openbao-backup-seal-key.yml).
+    # It is copied to /run, a tmpfs, only for the moment it takes to encrypt it.
+    - name: Restore the seal key from the backup
+      when: openbao_seal_static_key_restore_file | length > 0
+      block:
+        - name: Copy the backup to a temporary file in memory
+          ansible.builtin.copy:
+            src: "{{ openbao_seal_static_key_restore_file }}"
+            dest: /run/openbao-seal-restore.b64
+            owner: root
+            group: root
+            mode: "0600"
+          diff: false
+          when: not openbao_seal_credential.stat.exists
+
+        - name: Encrypt the restored seal key
+          ansible.builtin.shell:
+            cmd: |
+              set -euo pipefail
+              umask 077
+              if [ "$(base64 -d /run/openbao-seal-restore.b64 | wc -c)" -ne 32 ]; then
+                echo "the seal key backup is not a base64 encoded 32-byte key" >&2
+                exit 1
+              fi
+              base64 -d /run/openbao-seal-restore.b64 | systemd-creds encrypt --name={{ openbao_seal_credential_name }} \
+                --with-key={{ openbao_seal_credential_protection }} - {{ openbao_seal_credential_file }}.new
+              mv {{ openbao_seal_credential_file }}.new {{ openbao_seal_credential_file }}
+            executable: /bin/bash
+            creates: "{{ openbao_seal_credential_file }}"
+      always:
+        - name: Remove the temporary file
+          ansible.builtin.file:
+            path: /run/openbao-seal-restore.b64
+            state: absent
+
+    - name: Load the seal key into the OpenBao service
+      ansible.builtin.template:
+        src: openbao-seal.conf.j2
+        dest: "{{ openbao_seal_dropin_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart openbao

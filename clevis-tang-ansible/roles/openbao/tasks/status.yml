@@ -22,17 +22,43 @@
   delay: 2
   changed_when: false
 
+# type, migration and recovery_seal are only in this endpoint
+- name: Query the seal status
+  ansible.builtin.uri:
+    url: "{{ openbao_api_addr }}/v1/sys/seal-status"
+    ca_path: "{{ openbao_tls_ca_file }}"
+    return_content: true
+  check_mode: false
+  register: openbao_seal_status
+  changed_when: false
+
 - name: Report the state of OpenBao
   ansible.builtin.debug:
     msg: >-
       {% if not openbao_health.json.initialized %}
       OpenBao runs at {{ openbao_api_addr }} but is NOT INITIALIZED. Initialize it once, by hand, on the host:
-      bao operator init -key-shares=5 -key-threshold=3 (see README.md). Store the output offline, never in this repository.
+      {% if openbao_seal == 'static' %}
+      bao operator init -recovery-shares=5 -recovery-threshold=3 (see README.md). The static seal unseals it
+      by itself; the output holds recovery keys and the root token. Back up the seal key BEFORE you store data:
+      ansible-playbook openbao-backup-seal-key.yml -e openbao_seal_backup_dest=/path/outside/this/repo.
+      {% else %}
+      bao operator init -key-shares=5 -key-threshold=3 (see README.md).
+      {% endif %}
+      Store the output offline, never in this repository.
+      {% elif openbao_seal == 'static' and openbao_seal_status.json.migration | default(false) %}
+      OpenBao runs at {{ openbao_api_addr }} and is SEALED: the migration from the Shamir seal to the static seal
+      is PENDING. Back up the seal key first (ansible-playbook openbao-backup-seal-key.yml
+      -e openbao_seal_backup_dest=/path/outside/this/repo), then on the host run bao operator unseal -migrate
+      with Shamir key shares (until the threshold is reached). After that the shares are the recovery keys.
+      {% elif openbao_health.json.sealed and openbao_seal == 'static' %}
+      OpenBao runs at {{ openbao_api_addr }} and is SEALED although the static seal is configured. It should
+      have unsealed itself: read journalctl -u openbao on the host (seal key or credential problem?).
       {% elif openbao_health.json.sealed %}
       OpenBao runs at {{ openbao_api_addr }} and is SEALED. Unseal it by hand with the Shamir key shares:
       bao operator unseal (repeat until the threshold is reached).
       {% else %}
-      OpenBao runs at {{ openbao_api_addr }}, is initialized and unsealed (version {{ openbao_health.json.version }}).
+      OpenBao runs at {{ openbao_api_addr }}, is initialized and unsealed (version {{ openbao_health.json.version }},
+      seal: {{ openbao_seal_status.json.type | default('unknown') }}).
       {% endif %}
 
 - name: Copy the public certificate to the controller

@@ -39,6 +39,5 @@
     name: "{{ openbao_package }}"
     state: present
     update_cache: true
-    cache_valid_time: "{{ 0 if openbao_apt_repository is changed else 3600 }}"
     dpkg_options: force-confold,force-confdef
   notify: Restart openbao

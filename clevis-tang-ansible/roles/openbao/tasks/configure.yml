@@ -9,7 +9,8 @@
 ---
 # Most settings only take effect after a restart, and a restart seals OpenBao.
 # The unseal key shares are held by people, so the role reports the state at the
-# end (status.yml) and never tries to unseal.
+# end (status.yml) and never tries to unseal. With the static seal a restart
+# unseals by itself.
 - name: Write the OpenBao configuration
   ansible.builtin.template:
     src: openbao.hcl.j2
