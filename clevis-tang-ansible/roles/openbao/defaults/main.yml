@@ -8,13 +8,11 @@
 # Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
 ---
 # --- Package ----------------------------------------------------------------
-# Version of the .deb from https://github.com/openbao/openbao/releases. When
-# changing it, replace openbao_deb_sha256 with the values of the release's
-# checksums.txt (see vars/main.yml).
-openbao_version: "2.7.4"
+# OpenBao comes from the project's signed apt repository (tasks/install.yml).
+openbao_repo_uri: https://pkgs.openbao.org/deb/
 
-# Where the downloaded package is kept.
-openbao_download_dir: /var/cache/openbao
+# Version of the openbao package:
+openbao_version: "2.7.4"
 
 # --- Listeners and addresses --------------------------------------------------
 openbao_listen_address: "0.0.0.0"

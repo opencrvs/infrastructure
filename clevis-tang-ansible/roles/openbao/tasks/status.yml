@@ -14,6 +14,8 @@
     url: "{{ openbao_api_addr }}/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200"
     ca_path: "{{ openbao_tls_ca_file }}"
     return_content: true
+  # a read-only request: it also runs with --check, so the report has data
+  check_mode: false
   register: openbao_health
   until: openbao_health.status | default(0) == 200
   retries: 15

@@ -25,7 +25,7 @@ Nothing here touches Kubernetes, and the test VM has no disk encryption, so the 
   ```bash
   ansible-galaxy collection install -r galaxy-requirements.yml
   ```
-- Target: Debian or Ubuntu (x86_64 or aarch64) with internet access for apt and for the OpenBao release on GitHub, SSH key authentication and passwordless `sudo` for the login user. Add the host key to your `known_hosts` first and compare the fingerprint; host key checking stays on.
+- Target: Debian or Ubuntu (x86_64 or aarch64) with internet access to the Ubuntu/Debian archive and to `pkgs.openbao.org` (the OpenBao apt repository), SSH key authentication and passwordless `sudo` for the login user. Add the host key to your `known_hosts` first and compare the fingerprint; host key checking stays on.
 - Never put passwords or tokens in this repository.
 
 ## Run
@@ -70,7 +70,7 @@ The thumbprint after a restore is the same as before.
 
 ## OpenBao
 
-The role downloads the release `.deb` for the host architecture, **verifies its SHA-256**, installs it and configures:
+The role adds OpenBao's apt repository (`https://pkgs.openbao.org/deb/`, written as `/etc/apt/sources.list.d/openbao.sources`), installs the `openbao` package from it and configures:
 
 - Raft integrated storage in `/opt/openbao/data`
 - an HTTPS listener (`8200` API, `8201` cluster) with TLS 1.2 or newer
@@ -105,9 +105,15 @@ OpenBao is sealed after every restart and has to be unsealed again by hand. The 
 
 If a reload is given a certificate and key that do not belong together, OpenBao keeps serving the old certificate and the role fails on its health check.
 
+### Package repository and signing key
+
+apt verifies the repository metadata against OpenBao's public key, which is kept in the role (`roles/openbao/files/openbao-repo-key.asc`) and written inline into the sources file. It is not downloaded at run time, so a change of the trust anchor shows up in git review. Key `66D1 5FDD 8728 7219 C8E1  5478 D200 CD70 2853 E6D0`, published at <https://openbao.org/assets/openbao-gpg-pub-20240618.asc>.
+
+To replace the key, download the new one from OpenBao's site, compare `gpg --show-keys --with-fingerprint <file>` with the project's published fingerprint, and check that it really signs the repository (`gpg --verify` of `https://pkgs.openbao.org/deb/dists/stable/InRelease`, in a temporary `--homedir`) before committing it.
+
 ### Upgrade
 
-Set `openbao_version` and add that release's SHA-256 values for `amd64` and `arm64` from its `checksums.txt` to `openbao_deb_sha256_by_version` in `roles/openbao/vars/main.yml`. The role refuses a version without a checksum. The restart that follows seals OpenBao.
+`openbao_version` is pinned (default `2.7.4`): every run installs exactly that version, so a new release in the repository never reaches a host by itself. To upgrade, raise `openbao_version` (`apt-cache madison openbao` lists what the repository has). The role installs that version, keeps your `openbao.hcl` and restarts OpenBao, which seals it. A version lower than the installed one is refused: apt does not downgrade.
 
 ### Backups
 
@@ -132,4 +138,4 @@ bao operator raft snapshot save /root/openbao-$(date +%F).snap
 
 ## Test VM notes
 
-The test VM (192.168.88.210) must reach `archive.ubuntu.com` and `github.com`. The roles warn when its clock is not synchronised, since certificate validity and tokens depend on it.
+The test VM (192.168.88.210) must reach `archive.ubuntu.com` and `pkgs.openbao.org`. The roles warn when its clock is not synchronised, since certificate validity and tokens depend on it.
