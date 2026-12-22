@@ -12,7 +12,7 @@ on:
           - ""
 env:
   DEPENDENCIES_CHART_VERSION: "v2.2.0"
-  OTEL_COLLECTOR_CHART_VERSION: "0.184.3"
+  OTEL_COLLECTOR_CHART_VERSION: "0.185.0"
 permissions:
   contents: read
 
