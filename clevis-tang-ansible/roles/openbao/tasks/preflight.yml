@@ -149,3 +149,28 @@
       when:
         - not openbao_tpm.stat.exists
         - openbao_seal_credential_protection in ['auto', 'host']
+
+- name: Check the initialization settings
+  when: openbao_init | bool
+  block:
+    - name: Assert that the initialization can be saved safely
+      ansible.builtin.assert:
+        that:
+          - openbao_seal == 'static'
+          - openbao_init_shares | int >= openbao_init_threshold | int
+          - openbao_init_threshold | int >= 1
+          - openbao_init_shares | int <= 255
+          - >-
+            not (((openbao_init_output_dir | realpath) ~ '/').startswith(openbao_project_dir ~ '/'))
+            or (((openbao_init_output_dir | realpath) ~ '/').startswith(openbao_artifacts_dir ~ '/'))
+          - >-
+            not (((openbao_seal_backup_dest | realpath) ~ '/').startswith(openbao_project_dir ~ '/'))
+            or (((openbao_seal_backup_dest | realpath) ~ '/').startswith(openbao_artifacts_dir ~ '/'))
+        fail_msg: >-
+          openbao_init needs openbao_seal=static (with Shamir, all key shares in one file would
+          defeat the split), 1 <= openbao_init_threshold <= openbao_init_shares <= 255, and
+          openbao_init_output_dir and openbao_seal_backup_dest outside this repository or inside
+          its git-ignored artifacts/ directory. Set openbao_init: false to initialize by hand.
+        quiet: true
+      delegate_to: localhost
+      become: false

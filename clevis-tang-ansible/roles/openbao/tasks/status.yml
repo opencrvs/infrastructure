@@ -36,19 +36,34 @@
   ansible.builtin.debug:
     msg: >-
       {% if not openbao_health.json.initialized %}
-      OpenBao runs at {{ openbao_api_addr }} but is NOT INITIALIZED. Initialize it once, by hand, on the host:
-      {% if openbao_seal == 'static' %}
+      OpenBao runs at {{ openbao_api_addr }} but is NOT INITIALIZED.
+      {% if not (openbao_seal == 'static' and openbao_init | bool) %}
+      Initialize it once, by hand, on the host:
+      {% endif %}
+      {% if openbao_seal == 'static' and openbao_init | bool %}
+      A run without --check initializes it and saves the recovery keys, the root token and the seal key as
+      artifacts (see README.md).
+      {% elif openbao_seal == 'static' %}
       bao operator init -recovery-shares=5 -recovery-threshold=3 (see README.md). The static seal unseals it
       by itself; the output holds recovery keys and the root token. Back up the seal key BEFORE you store data:
       ansible-playbook openbao-backup-seal-key.yml -e openbao_seal_backup_dest=/path/outside/this/repo.
       {% else %}
       bao operator init -key-shares=5 -key-threshold=3 (see README.md).
       {% endif %}
+      {% if not (openbao_seal == 'static' and openbao_init | bool) %}
       Store the output offline, never in this repository.
+      {% endif %}
       {% elif openbao_seal == 'static' and openbao_seal_status.json.migration | default(false) %}
       OpenBao runs at {{ openbao_api_addr }} and is SEALED: the migration from the Shamir seal to the static seal
-      is PENDING. Back up the seal key first (ansible-playbook openbao-backup-seal-key.yml
-      -e openbao_seal_backup_dest=/path/outside/this/repo), then on the host run bao operator unseal -migrate
+      is PENDING.
+      {% if openbao_init | bool %}
+      The seal key was saved to {{ openbao_seal_backup_dest }}/{{ inventory_hostname }}/openbao-{{ openbao_seal_static_key_id }}.b64:
+      move it offline first,
+      {% else %}
+      Back up the seal key first (ansible-playbook openbao-backup-seal-key.yml
+      -e openbao_seal_backup_dest=/path/outside/this/repo),
+      {% endif %}
+      then on the host run bao operator unseal -migrate
       with Shamir key shares (until the threshold is reached). After that the shares are the recovery keys.
       {% elif openbao_health.json.sealed and openbao_seal == 'static' %}
       OpenBao runs at {{ openbao_api_addr }} and is SEALED although the static seal is configured. It should

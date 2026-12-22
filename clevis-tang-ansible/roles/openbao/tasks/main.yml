@@ -25,5 +25,8 @@
 - name: Run OpenBao
   ansible.builtin.import_tasks: service.yml
 
+- name: Initialize OpenBao
+  ansible.builtin.import_tasks: init.yml
+
 - name: Report the state of OpenBao
   ansible.builtin.import_tasks: status.yml

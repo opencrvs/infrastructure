@@ -69,7 +69,7 @@ openbao_tls_ca_file: "{{ openbao_tls_dir }}/tls.crt"
 #         Whoever is root on the host can unseal this OpenBao, and the key must be
 #         backed up offline: without it the data cannot be recovered, snapshots included.
 # Going back from static to shamir is not done by this role.
-openbao_seal: shamir
+openbao_seal: static
 
 # static only. Permanent label of the key, written to the configuration. It must
 # keep naming the same key for as long as the data is sealed with it.
@@ -85,8 +85,23 @@ openbao_seal_credential_protection: auto
 # only created or restored when the host has none; an existing key is never replaced.
 openbao_seal_static_key_restore_file: ""
 
-# Directory on the controller that receives the seal key backup (openbao-backup-seal-key.yml).
-openbao_seal_backup_dest: ""
+# Directory on the controller that receives the seal key backup, in <dir>/<host>/.
+# It must be outside this repository, or inside its git-ignored artifacts/ directory.
+openbao_seal_backup_dest: "{{ playbook_dir }}/artifacts"
+
+# --- Initialization --------------------------------------------------------------
+# With the static seal OpenBao unseals itself, so the role can initialize a new server
+# once (never an initialized one) and keep what it needs afterwards as artifacts on the
+# controller, in <openbao_init_output_dir>/<host>/ (mode 0700, files 0600):
+#   openbao-init.json            the recovery keys and the root token
+#   openbao-<key id>.b64         the seal key (the same file openbao-backup-seal-key.yml makes)
+# These files unlock the whole vault. Move them offline and do not leave them next to it.
+# Not available with the shamir seal: all key shares in one file would defeat the split.
+openbao_init: "{{ openbao_seal == 'static' }}"
+openbao_init_shares: 5
+openbao_init_threshold: 3
+# Must be outside this repository, or inside its git-ignored artifacts/ directory.
+openbao_init_output_dir: "{{ playbook_dir }}/artifacts"
 
 # --- Firewall ------------------------------------------------------------------
 # Sources (CIDRs) allowed to reach openbao_api_port. Empty: the firewall is not

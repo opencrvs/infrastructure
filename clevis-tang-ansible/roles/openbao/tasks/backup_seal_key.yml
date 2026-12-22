@@ -7,7 +7,7 @@
 #
 # Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
 ---
-# Entry point: openbao-backup-seal-key.yml (tasks_from: backup_seal_key)
+# Entry points: openbao-backup-seal-key.yml (tasks_from: backup_seal_key) and init.yml
 # The file is the seal key itself: whoever has it and a Raft snapshot can read the
 # vault. It is written as one line of base64 text, so it fits a password manager
 # or a printout.
@@ -15,10 +15,12 @@
   ansible.builtin.assert:
     that:
       - openbao_seal_backup_dest | length > 0
-      - not ((openbao_seal_backup_dest | realpath) is match((playbook_dir | realpath) ~ '(/|$)'))
+      - >-
+        not (((openbao_seal_backup_dest | realpath) ~ '/').startswith(openbao_project_dir ~ '/'))
+        or (((openbao_seal_backup_dest | realpath) ~ '/').startswith(openbao_artifacts_dir ~ '/'))
     fail_msg: >-
-      Pass -e openbao_seal_backup_dest=/some/path. It must be outside this repository:
-      the file is the key to the vault.
+      openbao_seal_backup_dest must be outside this repository, or inside its git-ignored
+      artifacts/ directory: the file is the key to the vault.
     quiet: true
   delegate_to: localhost
   become: false
@@ -71,6 +73,8 @@
       ansible.builtin.file:
         path: /run/openbao-seal-backup.b64
         state: absent
+      # housekeeping: it keeps a run that changes nothing at changed=0
+      changed_when: false
 
 - name: Restrict the permissions of the fetched key
   ansible.builtin.file:

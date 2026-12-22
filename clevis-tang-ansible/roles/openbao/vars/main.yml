@@ -28,3 +28,8 @@ openbao_seal_credential_name: seal-key
 openbao_seal_credential_file: "{{ openbao_config_dir }}/seal-static.cred"
 openbao_seal_key_file: "/run/credentials/openbao.service/{{ openbao_seal_credential_name }}"
 openbao_seal_dropin_file: /etc/systemd/system/openbao.service.d/seal.conf
+
+# Where secrets may be written on the controller: outside this project, or inside its
+# git-ignored artifacts/ directory (see .gitignore).
+openbao_project_dir: "{{ playbook_dir | realpath }}"
+openbao_artifacts_dir: "{{ (playbook_dir ~ '/artifacts') | realpath }}"

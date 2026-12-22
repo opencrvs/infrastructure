@@ -3,7 +3,7 @@
 Ansible roles that set up the shared "trust root" described in [CLAUDE.md](CLAUDE.md): one standalone host running
 
 - **Tang** for network-bound disk encryption (Clevis clients bind to it), and
-- **OpenBao** (Raft storage, TLS) as the encrypted secret store, unsealed by hand (default) or by itself, see [Auto-unseal](#auto-unseal-static-seal).
+- **OpenBao** (Raft storage, TLS) as the encrypted secret store, unsealed by itself (static seal, default) or by hand (Shamir), see [Auto-unseal](#auto-unseal-static-seal).
 
 Nothing here touches Kubernetes, and the test VM has no disk encryption, so the Clevis side (binding a LUKS volume) is not part of these roles.
 
@@ -18,7 +18,7 @@ Nothing here touches Kubernetes, and the test VM has no disk encryption, so the 
 | `roles/tang`, `roles/openbao` | the roles; every setting is in `defaults/main.yml` |
 | `inventory/test.yml` | the test VM (key auth only, no secrets) |
 | `inventory/group_vars/trust_root.yml` | test-network firewall sources |
-| `artifacts/` | public output fetched from the host (git-ignored) |
+| `artifacts/` | output fetched from the host (git-ignored): public values (Tang thumbprint, OpenBao certificate) and, for the OpenBao static seal, **secrets** (`<host>/openbao-init.json` and the seal key), see [Auto-unseal](#auto-unseal-static-seal) |
 
 ## Requirements
 
@@ -78,11 +78,11 @@ The role adds OpenBao's apt repository (`https://pkgs.openbao.org/deb/`, written
 - a self-signed certificate (default), or one you supply, see below
 - `/etc/profile.d/openbao.sh` which sets `BAO_ADDR` and `BAO_CACERT`, so `bao status` works after login
 
-**The role does not initialize or unseal OpenBao.** The key shares must never pass through Ansible, so both steps are manual. At the end of a run it reports whether OpenBao is not initialized, sealed, or ready.
+**With the static seal (default) the role initializes a new OpenBao once**, see below. **With the Shamir seal it does neither initialize nor unseal:** the key shares must never pass through Ansible, so both steps are manual. At the end of a run the role reports whether OpenBao is not initialized, sealed, or ready.
 
-### First start
+### First start (Shamir seal)
 
-On the host, once:
+With `openbao_seal: shamir`, on the host, once:
 
 ```bash
 bao operator init -key-shares=5 -key-threshold=3
@@ -97,11 +97,11 @@ bao status
 
 ### Restarts seal it
 
-With the default Shamir seal (`openbao_seal: shamir`), OpenBao is sealed after every restart and has to be unsealed again by hand. The role restarts it when the configuration file or the package changes, and the run output says `SEALED` when that happened. Certificate changes only reload (SIGHUP) and do not seal. A run that changes nothing leaves an unsealed OpenBao alone. With the static seal a restart unseals by itself, see below.
+With the Shamir seal (`openbao_seal: shamir`), OpenBao is sealed after every restart and has to be unsealed again by hand. The role restarts it when the configuration file or the package changes, and the run output says `SEALED` when that happened. Certificate changes only reload (SIGHUP) and do not seal. A run that changes nothing leaves an unsealed OpenBao alone. With the static seal a restart unseals by itself, see below.
 
 ### Auto-unseal (static seal)
 
-`openbao_seal: static` makes OpenBao unseal itself at start with a 32-byte key (OpenBao's built-in `static` seal). The default stays `shamir`.
+`openbao_seal: static` makes OpenBao unseal itself at start with a 32-byte key (OpenBao's built-in `static` seal). It is the default; `openbao_seal: shamir` unseals by hand instead.
 
 **What you trade.** Shamir needs several people to unseal. With the static seal, anyone who is root on the host can restart the service and get an unsealed OpenBao, and so can anyone who copies the disk when the key is not bound to a TPM2 chip. It removes the manual step after restarts, package upgrades and crashes. It does not help after a reboot of the root host if its disk is unlocked by hand (see [CLAUDE.md](CLAUDE.md)): that unlock still has to happen first. Do not choose it unless you accept this.
 
@@ -109,39 +109,48 @@ With the default Shamir seal (`openbao_seal: shamir`), OpenBao is sealed after e
 
 An existing credential is never replaced. A run that changes nothing leaves a running OpenBao alone.
 
-**Back up the key, before you store data in the vault.** Without it, the data cannot be read, not even from Raft snapshots: a host rebuilt with a different key fails with `cipher: message authentication failed`. The recovery keys do not replace it. Keep the copy offline, apart from the Raft snapshots and the recovery keys:
+**The key and the init output are saved as artifacts.** On a run with `openbao_init` (default: on with the static seal) the role
 
-```bash
-ansible-playbook openbao-backup-seal-key.yml -e openbao_seal_backup_dest=/path/outside/this/repo
-```
+1. copies the seal key to the controller, then
+2. initializes OpenBao once (`bao operator init -recovery-shares=5 -recovery-threshold=3`, set with `openbao_init_shares` and `openbao_init_threshold`) if it is not initialized, and
+3. saves the output, the recovery keys and the root token.
 
-The file (`<dest>/<host>/openbao-<openbao_seal_static_key_id>.b64`, mode 0600) is one line of base64.
+Both go to `artifacts/<host>/` on the controller (`openbao_init_output_dir`, `openbao_seal_backup_dest`; the directory is mode 0700, the files 0600):
+
+| File | Holds |
+| --- | --- |
+| `openbao-init.json` | recovery keys and root token (OpenBao's own JSON output) |
+| `openbao-<openbao_seal_static_key_id>.b64` | the seal key, one line of base64 |
+
+`artifacts/` is git-ignored, and both locations may only be outside this repository or inside that directory. The playbook is meant to run on the trust root host itself, never from a CI workflow, so the files stay on that machine. Nothing secret shows in the run output, not even with `-vvv` (tested): the tasks that handle the init output have `no_log`, and the seal key is only moved as a file, never printed. The server is only initialized after the key has been saved and the output location is known to be writable. An already initialized OpenBao is never touched. If `openbao-init.json` exists but OpenBao is not initialized, the run stops before initializing: move the old file away.
+
+**These files are as sensitive as the vault.** The seal key, the recovery keys and the root token together give full access, and with the controller on the trust root host they sit next to the data. Copy them offline and remove them from the host. Without the seal key the data cannot be read, not even from Raft snapshots (a host rebuilt with a different key fails with `cipher: message authentication failed`). The recovery keys do not replace it. The seal key backup is refreshed on every run; `ansible-playbook openbao-backup-seal-key.yml` makes it on its own (for `openbao_init: false`), with `-e openbao_seal_backup_dest=` to choose another location.
 
 **New host.**
 
 ```bash
-ansible-playbook openbao.yml -e openbao_seal=static
+ansible-playbook openbao.yml
 ```
 
-On the host, once: `bao operator init -recovery-shares=5 -recovery-threshold=3`. The output holds *recovery* keys and the root token (store them offline as before). OpenBao is unsealed by then, and unseals itself after every restart. Back up the seal key now.
+That is all: the server is initialized and unsealed afterwards, and unseals itself after every restart. To initialize by hand instead, set `openbao_init: false` and run `bao operator init -recovery-shares=5 -recovery-threshold=3` on the host (and back up the key with the playbook above). The Shamir seal cannot use `openbao_init`: all key shares in one file would defeat the split.
 
 **Existing Shamir vault.** This is a one-way migration. Do it in a maintenance window.
 
 1. Take a Raft snapshot (see Backups below) and keep the Shamir key shares at hand.
-2. `ansible-playbook openbao.yml -e openbao_seal=static` creates the key, adds the seal block and restarts OpenBao. The vault is sealed afterwards and the run says that the migration is PENDING. Further runs leave it alone until you finish step 4.
-3. `ansible-playbook openbao-backup-seal-key.yml -e openbao_seal_backup_dest=...` and move the file offline.
+2. `ansible-playbook openbao.yml` creates the key, adds the seal block and restarts OpenBao. The vault is sealed afterwards and the run says that the migration is PENDING. Further runs leave it alone until you finish step 4. The vault is already initialized, so there is no init output; the seal key is saved to `artifacts/<host>/` (with `openbao_init: false`: `ansible-playbook openbao-backup-seal-key.yml`).
+3. Move the seal key file offline.
 4. On the host: `bao operator unseal -migrate`, once per share until the threshold is reached. From now on OpenBao unseals itself, and the Shamir shares are the recovery keys.
 
 **Rebuild a host from backups.** Restore the key and bring up a fresh OpenBao, then restore the snapshot:
 
 ```bash
-ansible-playbook openbao.yml -e openbao_seal=static \
+ansible-playbook openbao.yml -e openbao_init_output_dir=/path/outside/this/repo/rebuild \
   -e openbao_seal_static_key_restore_file=/path/outside/this/repo/<host>/openbao-seal-key-1.b64
-# on the host: bao operator init -recovery-shares=5 -recovery-threshold=3, then
-bao operator raft snapshot restore -force /path/to/snapshot   # with the new root token
+# on the host, with the root token from that new init output:
+bao operator raft snapshot restore -force /path/to/snapshot
 ```
 
-The restored vault answers to the original root token and unseals itself after restarts. Keep `openbao_seal_static_key_id` as it was. The role only restores the key when the host has none; if the host has OpenBao data but no key, it refuses to make a new one.
+The new OpenBao has to be initialized before a snapshot can be restored, which the run does; the output goes to a separate directory so that it does not meet the old `openbao-init.json` (the run refuses to replace it). After the restore the vault answers to the original root token (tested) and unseals itself after restarts; the new init output was only a stepping stone. Keep `openbao_seal_static_key_id` as it was. The role only restores the key when the host has none; if the host has OpenBao data but no key, it refuses to make a new one.
 
 **Things to know.**
 
