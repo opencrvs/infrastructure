@@ -1,0 +1,38 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# TCP port tangd listens on. Tang speaks plain HTTP by design: clients trust it
+# through the key thumbprint they pin at bind time, not through TLS.
+tang_port: 7500
+
+# Ubuntu/Debian keep the keys here and run tangd as _tang.
+tang_keys_dir: /var/lib/tang
+tang_user: _tang
+
+# curl is only a "Recommends" of the tang package, but tang-show-keys needs it.
+tang_packages:
+  - tang
+  - curl
+
+# Sources (CIDRs) allowed to reach tang_port. Empty: the firewall is not touched.
+# Only allow rules are added. UFW is never enabled and its default policy is never changed.
+tang_firewall_sources: []
+
+# Restore: directory on the controller holding the backed-up *.jwk files
+# (including the hidden .*.jwk of rotated keys). Used only when the host has no
+# keys yet, so a running Tang is never overwritten. Empty: generate fresh keys.
+tang_restore_keys_dir: ""
+
+# Directory on the controller that receives the (public) key thumbprint.
+# Empty: do not write it.
+tang_publish_dir: "{{ playbook_dir }}/artifacts"
+
+# Destination of tang-backup-keys.yml (private keys!). Required there, must be
+# outside this repository. Files land in <tang_backup_dest>/<inventory_hostname>/.
+tang_backup_dest: ""

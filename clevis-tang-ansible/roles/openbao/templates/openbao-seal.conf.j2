@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# The seal key of OpenBao's static seal. systemd decrypts the credential when
+# the service starts and exposes it only to this service, in
+# {{ openbao_seal_key_file }}.
+[Service]
+LoadCredentialEncrypted={{ openbao_seal_credential_name }}:{{ openbao_seal_credential_file }}

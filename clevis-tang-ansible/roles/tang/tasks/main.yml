@@ -1,0 +1,180 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+- name: Check that the OS is supported
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] == 'Debian'
+    fail_msg: "The tang role supports Debian and Ubuntu only."
+    quiet: true
+
+- name: Install Tang
+  ansible.builtin.apt:
+    name: "{{ tang_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the drop-in directory of tangd.socket
+  ansible.builtin.file:
+    path: /etc/systemd/system/tangd.socket.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Set the port of tangd.socket
+  ansible.builtin.template:
+    src: tangd.socket.listen.conf.j2
+    dest: /etc/systemd/system/tangd.socket.d/listen.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart tangd socket
+
+- name: Ensure the key directory exists
+  ansible.builtin.file:
+    path: "{{ tang_keys_dir }}"
+    state: directory
+    owner: "{{ tang_user }}"
+    group: "{{ tang_user }}"
+    mode: "0750"
+
+# Hidden (.*.jwk) files are keys that were rotated out and are no longer
+# advertised, so only the visible ones tell whether Tang has keys.
+- name: Look for existing Tang keys
+  ansible.builtin.find:
+    paths: "{{ tang_keys_dir }}"
+    patterns: "*.jwk"
+    hidden: false
+  register: tang_existing_keys
+
+- name: Restore Tang keys from a backup
+  when:
+    - tang_existing_keys.matched == 0
+    - tang_restore_keys_dir | length > 0
+  block:
+    - name: Find the backed-up keys on the controller
+      ansible.builtin.find:
+        paths: "{{ tang_restore_keys_dir }}"
+        patterns: "*.jwk"
+        hidden: true
+      delegate_to: localhost
+      become: false
+      register: tang_backup_keys
+
+    - name: Check that the backup holds keys
+      ansible.builtin.assert:
+        that: tang_backup_keys.matched >= 2
+        fail_msg: >-
+          Expected at least a signing and an exchange key in
+          {{ tang_restore_keys_dir }}, found {{ tang_backup_keys.matched }}.
+        quiet: true
+
+    # diff is off: with --diff the private keys would be printed
+    - name: Copy the keys to the host
+      ansible.builtin.copy:
+        src: "{{ item.path }}"
+        dest: "{{ tang_keys_dir }}/{{ item.path | basename }}"
+        owner: "{{ tang_user }}"
+        group: "{{ tang_user }}"
+        mode: "0440"
+      diff: false
+      loop: "{{ tang_backup_keys.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+# tangd-keygen creates a new key pair on every call, so it must only run when
+# there are no keys at all.
+- name: Generate Tang keys
+  ansible.builtin.command:
+    argv:
+      - /usr/libexec/tangd-keygen
+      - "{{ tang_keys_dir }}"
+  when:
+    - tang_existing_keys.matched == 0
+    - tang_restore_keys_dir | length == 0
+  changed_when: true
+
+- name: Allow the Tang port
+  when: tang_firewall_sources | length > 0
+  block:
+    - name: Install UFW
+      ansible.builtin.apt:
+        name: ufw
+        state: present
+
+    - name: Allow Tang from the configured sources
+      community.general.ufw:
+        rule: allow
+        proto: tcp
+        port: "{{ tang_port | string }}"
+        from_ip: "{{ item }}"
+        comment: Tang (clevis-tang-ansible)
+      loop: "{{ tang_firewall_sources }}"
+
+- name: Apply pending service changes
+  ansible.builtin.meta: flush_handlers
+
+# Accept=true: systemd starts a tangd per connection, which reads the keys on
+# every request. Keys changes therefore need no restart.
+- name: Enable and start tangd.socket
+  ansible.builtin.systemd_service:
+    name: tangd.socket
+    enabled: true
+    state: started
+
+- name: Wait for Tang to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ tang_port }}/adv"
+  register: tang_advertisement
+  until: tang_advertisement.status == 200
+  retries: 10
+  delay: 2
+  changed_when: false
+
+- name: Read the thumbprint of the signing key
+  ansible.builtin.command:
+    argv:
+      - tang-show-keys
+      - "{{ tang_port | string }}"
+  register: tang_show_keys
+  changed_when: false
+
+- name: Remember the thumbprint
+  ansible.builtin.set_fact:
+    tang_thumbprint: "{{ tang_show_keys.stdout | trim }}"
+
+- name: Show how to pin this Tang server
+  ansible.builtin.debug:
+    msg:
+      - "Tang answers on port {{ tang_port }}. Signing key thumbprint (SHA-256):"
+      - "  {{ tang_thumbprint }}"
+      - >-
+        Bind a client with:
+        clevis luks bind -d <device> tang
+        '{"url": "http://{{ ansible_host | default(inventory_hostname) }}:{{ tang_port }}", "thp": "{{ tang_thumbprint }}"}'
+
+- name: Save the thumbprint on the controller
+  when: tang_publish_dir | length > 0
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Create the artifacts directory
+      ansible.builtin.file:
+        path: "{{ tang_publish_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Write the thumbprint file
+      ansible.builtin.copy:
+        content: "{{ tang_thumbprint }}\n"
+        dest: "{{ tang_publish_dir }}/{{ inventory_hostname }}-tang-thumbprint.txt"
+        mode: "0644"

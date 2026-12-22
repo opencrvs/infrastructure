@@ -1,0 +1,96 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# sealedcode/uninitcode make the health endpoint answer 200 for a sealed or an
+# uninitialised server, so those states are read from the body instead of failing the task.
+- name: Query the health endpoint
+  ansible.builtin.uri:
+    url: "{{ openbao_api_addr }}/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200"
+    ca_path: "{{ openbao_tls_ca_file }}"
+    return_content: true
+  # a read-only request: it also runs with --check, so the report has data
+  check_mode: false
+  register: openbao_health
+  until: openbao_health.status | default(0) == 200
+  retries: 15
+  delay: 2
+  changed_when: false
+
+# type, migration and recovery_seal are only in this endpoint
+- name: Query the seal status
+  ansible.builtin.uri:
+    url: "{{ openbao_api_addr }}/v1/sys/seal-status"
+    ca_path: "{{ openbao_tls_ca_file }}"
+    return_content: true
+  check_mode: false
+  register: openbao_seal_status
+  changed_when: false
+
+- name: Report the state of OpenBao
+  ansible.builtin.debug:
+    msg: >-
+      {% if not openbao_health.json.initialized %}
+      OpenBao runs at {{ openbao_api_addr }} but is NOT INITIALIZED.
+      {% if not (openbao_seal == 'static' and openbao_init | bool) %}
+      Initialize it once, by hand, on the host:
+      {% endif %}
+      {% if openbao_seal == 'static' and openbao_init | bool %}
+      A run without --check initializes it and saves the recovery keys, the root token and the seal key as
+      artifacts (see README.md).
+      {% elif openbao_seal == 'static' %}
+      bao operator init -recovery-shares=5 -recovery-threshold=3 (see README.md). The static seal unseals it
+      by itself; the output holds recovery keys and the root token. Back up the seal key BEFORE you store data:
+      ansible-playbook openbao-backup-seal-key.yml -e openbao_seal_backup_dest=/path/outside/this/repo.
+      {% else %}
+      bao operator init -key-shares=5 -key-threshold=3 (see README.md).
+      {% endif %}
+      {% if not (openbao_seal == 'static' and openbao_init | bool) %}
+      Store the output offline, never in this repository.
+      {% endif %}
+      {% elif openbao_seal == 'static' and openbao_seal_status.json.migration | default(false) %}
+      OpenBao runs at {{ openbao_api_addr }} and is SEALED: the migration from the Shamir seal to the static seal
+      is PENDING.
+      {% if openbao_init | bool %}
+      The seal key was saved to {{ openbao_seal_backup_dest }}/{{ inventory_hostname }}/openbao-{{ openbao_seal_static_key_id }}.b64:
+      move it offline first,
+      {% else %}
+      Back up the seal key first (ansible-playbook openbao-backup-seal-key.yml
+      -e openbao_seal_backup_dest=/path/outside/this/repo),
+      {% endif %}
+      then on the host run bao operator unseal -migrate
+      with Shamir key shares (until the threshold is reached). After that the shares are the recovery keys.
+      {% elif openbao_health.json.sealed and openbao_seal == 'static' %}
+      OpenBao runs at {{ openbao_api_addr }} and is SEALED although the static seal is configured. It should
+      have unsealed itself: read journalctl -u openbao on the host (seal key or credential problem?).
+      {% elif openbao_health.json.sealed %}
+      OpenBao runs at {{ openbao_api_addr }} and is SEALED. Unseal it by hand with the Shamir key shares:
+      bao operator unseal (repeat until the threshold is reached).
+      {% else %}
+      OpenBao runs at {{ openbao_api_addr }}, is initialized and unsealed (version {{ openbao_health.json.version }},
+      seal: {{ openbao_seal_status.json.type | default('unknown') }}).
+      {% endif %}
+
+- name: Copy the public certificate to the controller
+  when:
+    - openbao_tls_mode == 'selfsigned'
+    - openbao_publish_dir | length > 0
+  block:
+    - name: Create the artifacts directory
+      ansible.builtin.file:
+        path: "{{ openbao_publish_dir }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+
+    - name: Fetch the certificate
+      ansible.builtin.fetch:
+        src: "{{ openbao_tls_cert_file }}"
+        dest: "{{ openbao_publish_dir }}/{{ inventory_hostname }}-openbao-tls.crt"
+        flat: true

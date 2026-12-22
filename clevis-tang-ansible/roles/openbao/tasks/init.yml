@@ -1,0 +1,156 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# Initializes a new OpenBao once and keeps what is needed to use and rebuild it as
+# artifacts on the controller (openbao_init_output_dir). An initialized OpenBao is never
+# touched. This playbook is run on the trust root host, not from a CI workflow: the
+# secrets below end up on that machine and nowhere else. The tasks that handle the init
+# output have no_log, and the registered output is dropped as soon as it is saved.
+- name: Initialize OpenBao and keep the secrets as artifacts
+  when: openbao_init | bool
+  block:
+    - name: Wait for OpenBao to answer
+      ansible.builtin.uri:
+        url: "{{ openbao_api_addr }}/v1/sys/seal-status"
+        ca_path: "{{ openbao_tls_ca_file }}"
+        return_content: true
+      register: openbao_init_state
+      until: openbao_init_state.status | default(0) == 200
+      retries: "{{ 1 if ansible_check_mode else 15 }}"
+      delay: 2
+      changed_when: false
+      # a read-only request, and a dry run on a host that has not been set up yet
+      # has no server to ask
+      check_mode: false
+      ignore_errors: "{{ ansible_check_mode }}"
+
+    # The seal key is made on the first run, after the preflight looked for it.
+    - name: Look for the seal key
+      ansible.builtin.stat:
+        path: "{{ openbao_seal_credential_file }}"
+      register: openbao_seal_credential_now
+
+    # Before the initialization, so a failure here leaves nothing half done. The file
+    # is refreshed on every run: it always holds the key that is in use.
+    - name: Keep the seal key as an artifact
+      ansible.builtin.include_tasks: backup_seal_key.yml
+      when:
+        - openbao_seal_credential_now.stat.exists
+        - not ansible_check_mode
+
+    - name: Initialize OpenBao
+      when: openbao_init_state.json is defined
+      block:
+        - name: Check the output location
+          when: not openbao_init_state.json.initialized
+          delegate_to: localhost
+          become: false
+          block:
+            - name: Look for an earlier init output
+              ansible.builtin.stat:
+                path: "{{ openbao_init_output_dir }}/{{ inventory_hostname }}/openbao-init.json"
+              register: openbao_init_output_file
+
+            # The output is shown once. An old file must not be replaced, and not be
+            # confused with the new one: move it away yourself.
+            - name: Refuse to replace an earlier init output
+              ansible.builtin.assert:
+                that: not openbao_init_output_file.stat.exists
+                fail_msg: >-
+                  {{ openbao_init_output_dir }}/{{ inventory_hostname }}/openbao-init.json exists already,
+                  and this OpenBao is not initialized. Move the old file away first, so that the new
+                  recovery keys and root token do not replace it.
+                quiet: true
+
+            - name: Create the output directory
+              ansible.builtin.file:
+                path: "{{ openbao_init_output_dir }}/{{ inventory_hostname }}"
+                state: directory
+                mode: "0700"
+
+            # The initialization can not be repeated and its output is shown only once,
+            # so make sure it can be written before it happens.
+            - name: Check that the output directory is writable
+              ansible.builtin.copy:
+                content: ""
+                dest: "{{ openbao_init_output_dir }}/{{ inventory_hostname }}/.write-test"
+                mode: "0600"
+              check_mode: false
+              changed_when: false
+
+            - name: Remove the test file
+              ansible.builtin.file:
+                path: "{{ openbao_init_output_dir }}/{{ inventory_hostname }}/.write-test"
+                state: absent
+              check_mode: false
+              changed_when: false
+
+        - name: Run the initialization
+          when:
+            - not openbao_init_state.json.initialized
+            - not ansible_check_mode
+          block:
+            - name: Initialize OpenBao
+              ansible.builtin.command:
+                argv:
+                  - bao
+                  - operator
+                  - init
+                  - "-recovery-shares={{ openbao_init_shares }}"
+                  - "-recovery-threshold={{ openbao_init_threshold }}"
+                  - -format=json
+              environment:
+                BAO_ADDR: "{{ openbao_api_addr }}"
+                BAO_CACERT: "{{ openbao_tls_ca_file }}"
+              register: openbao_init_result
+              changed_when: openbao_init_result.rc == 0
+              # the output holds the recovery keys and the root token
+              no_log: true
+              failed_when: false
+
+            # Not the output, only what the command said on failure
+            - name: Check that the initialization worked
+              ansible.builtin.assert:
+                that: openbao_init_result.rc == 0
+                fail_msg: "bao operator init failed with code {{ openbao_init_result.rc }}: {{ openbao_init_result.stderr | default('') }}"
+                quiet: true
+
+            - name: Save the recovery keys and the root token on the controller
+              ansible.builtin.copy:
+                content: "{{ openbao_init_result.stdout }}\n"
+                dest: "{{ openbao_init_output_dir }}/{{ inventory_hostname }}/openbao-init.json"
+                mode: "0600"
+              delegate_to: localhost
+              become: false
+              no_log: true
+
+            - name: Drop the output from memory
+              ansible.builtin.set_fact:
+                openbao_init_result: {}
+              no_log: true
+
+            # With the static seal the server unseals itself right after the initialization
+            - name: Wait until OpenBao has unsealed itself
+              ansible.builtin.uri:
+                url: "{{ openbao_api_addr }}/v1/sys/seal-status"
+                ca_path: "{{ openbao_tls_ca_file }}"
+                return_content: true
+              register: openbao_init_unsealed
+              until: openbao_init_unsealed.json.sealed | default(true) == false
+              retries: 15
+              delay: 2
+              changed_when: false
+
+            - name: Say where the secrets are
+              ansible.builtin.debug:
+                msg: >-
+                  OpenBao is initialized. The recovery keys and the root token are in
+                  {{ openbao_init_output_dir }}/{{ inventory_hostname }}/openbao-init.json, the seal key in
+                  {{ openbao_seal_backup_dest }}/{{ inventory_hostname }}/openbao-{{ openbao_seal_static_key_id }}.b64.
+                  Together they unlock the vault: move them offline, and do not keep them next to it.

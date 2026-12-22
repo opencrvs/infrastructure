@@ -1,0 +1,35 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# Not meant to be overridden per host.
+
+openbao_user: openbao
+openbao_group: openbao
+
+# apt package specification: always an exact version.
+openbao_package: "openbao={{ openbao_version }}"
+
+openbao_api_addr: "https://{{ openbao_advertise_host }}:{{ openbao_api_port }}"
+openbao_cluster_addr: "https://{{ openbao_advertise_host }}:{{ openbao_cluster_port }}"
+
+openbao_tls_cert_file: "{{ openbao_tls_dir }}/tls.crt"
+openbao_tls_key_file: "{{ openbao_tls_dir }}/tls.key"
+
+# Static seal key. The encrypted credential is on disk, systemd decrypts it into
+# a private tmpfs for the service only (the credential name is part of the
+# encrypted file, so it must stay the same).
+openbao_seal_credential_name: seal-key
+openbao_seal_credential_file: "{{ openbao_config_dir }}/seal-static.cred"
+openbao_seal_key_file: "/run/credentials/openbao.service/{{ openbao_seal_credential_name }}"
+openbao_seal_dropin_file: /etc/systemd/system/openbao.service.d/seal.conf
+
+# Where secrets may be written on the controller: outside this project, or inside its
+# git-ignored artifacts/ directory (see .gitignore).
+openbao_project_dir: "{{ playbook_dir | realpath }}"
+openbao_artifacts_dir: "{{ (playbook_dir ~ '/artifacts') | realpath }}"

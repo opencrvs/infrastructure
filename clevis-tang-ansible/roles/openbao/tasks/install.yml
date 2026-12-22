@@ -1,0 +1,43 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+- name: Install the prerequisites
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - openssl
+      - python3-cryptography
+      - python3-debian
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Add the OpenBao apt repository
+  ansible.builtin.deb822_repository:
+    name: openbao
+    types:
+      - deb
+    uris:
+      - "{{ openbao_repo_uri }}"
+    suites:
+      - stable
+    components:
+      - main
+    signed_by: "{{ lookup('ansible.builtin.file', 'openbao-repo-key.asc') }}"
+    state: present
+    enabled: true
+  register: openbao_apt_repository
+
+- name: Install OpenBao
+  ansible.builtin.apt:
+    name: "{{ openbao_package }}"
+    state: present
+    update_cache: true
+    dpkg_options: force-confold,force-confdef
+  notify: Restart openbao

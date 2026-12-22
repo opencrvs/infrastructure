@@ -1,0 +1,176 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+- name: Check that the OS is supported
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+      - openbao_version | length > 0
+      # TODO: no sense to check mode here
+      - openbao_tls_mode in ['selfsigned', 'provided']
+      - openbao_seal in ['shamir', 'static']
+      - openbao_seal_credential_protection in ['auto', 'host', 'tpm2', 'host+tpm2']
+    fail_msg: >-
+      The openbao role needs Debian or Ubuntu, an openbao_version (the role
+      always installs an exact version), openbao_tls_mode selfsigned or provided,
+      openbao_seal shamir or static, and openbao_seal_credential_protection auto,
+      host, tpm2 or host+tpm2.
+    quiet: true
+
+- name: Check the supplied certificate
+  ansible.builtin.assert:
+    that:
+      - openbao_tls_cert_src | length > 0
+      - openbao_tls_key_src | length > 0
+    fail_msg: "openbao_tls_mode=provided needs openbao_tls_cert_src and openbao_tls_key_src."
+    quiet: true
+  when: openbao_tls_mode == 'provided'
+
+# TODO: Drop clock check. This is almost dead code.
+# A wrong clock breaks certificate validity, leases and tokens. It is only a
+# warning: a host without internet access (a lab VM) can not sync.
+- name: Read the clock synchronisation state
+  ansible.builtin.command: timedatectl show --property=NTPSynchronized --value
+  register: openbao_ntp_synchronized
+  changed_when: false
+  failed_when: false
+
+- name: Warn about an unsynchronised clock
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: the clock of this host is not synchronised ({{ ansible_facts['date_time']['iso8601'] }}).
+      Certificates, tokens and leases depend on correct time. Fix NTP before relying on this OpenBao.
+  when: openbao_ntp_synchronized.stdout | default('') | trim == 'no'
+
+# --- Seal ------------------------------------------------------------------------
+# These checks run before anything is installed or changed, so a refusal leaves the
+# host as it was.
+- name: Look for the seal key of this host
+  ansible.builtin.stat:
+    path: "{{ openbao_seal_credential_file }}"
+  register: openbao_seal_credential
+
+- name: Refuse to leave the static seal
+  ansible.builtin.assert:
+    that: not openbao_seal_credential.stat.exists
+    fail_msg: >-
+      {{ openbao_seal_credential_file }} exists, so this OpenBao has been set up with the
+      static seal, and openbao_seal is shamir. OpenBao refuses to start without the seal
+      block once its data is sealed with the key. Set openbao_seal: static, or migrate
+      back to Shamir by hand first (README.md, "Auto-unseal").
+    quiet: true
+  when: openbao_seal == 'shamir'
+
+- name: Check the static seal prerequisites
+  when: openbao_seal == 'static'
+  block:
+    - name: Check that systemd can encrypt credentials
+      ansible.builtin.command: systemd-creds --version
+      register: openbao_systemd_creds
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Assert that systemd-creds is there
+      ansible.builtin.assert:
+        that: openbao_systemd_creds.rc == 0
+        fail_msg: openbao_seal=static needs systemd 250 or newer (the systemd-creds command).
+        quiet: true
+
+    # The key is only needed to read existing data. If this host has data but no
+    # key, a freshly made key would never unseal it, so refuse unless the vault is
+    # (still) a running Shamir vault that is being migrated, or a backup is supplied.
+    - name: Look for existing OpenBao data
+      ansible.builtin.stat:
+        path: "{{ openbao_data_dir }}/raft/raft.db"
+      register: openbao_existing_data
+      when: not openbao_seal_credential.stat.exists
+
+    - name: Ask a running OpenBao how it is sealed
+      ansible.builtin.uri:
+        url: "{{ openbao_api_addr }}/v1/sys/seal-status"
+        ca_path: "{{ openbao_tls_ca_file }}"
+      register: openbao_current_seal
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      when:
+        - not openbao_seal_credential.stat.exists
+        - openbao_existing_data.stat.exists
+        - openbao_seal_static_key_restore_file | length == 0
+
+    - name: Check that a new seal key does not hide existing data
+      ansible.builtin.assert:
+        that: >-
+          openbao_seal_credential.stat.exists
+          or openbao_seal_static_key_restore_file | length > 0
+          or not openbao_existing_data.stat.exists
+          or (openbao_current_seal.json | default({})).get('type', '') == 'shamir'
+        fail_msg: >-
+          {{ openbao_data_dir }} holds OpenBao data but this host has no seal key
+          ({{ openbao_seal_credential_file }}), and OpenBao is not running with a Shamir seal here.
+          A new key could not unseal that data. Restore the key from the backup
+          (openbao_seal_static_key_restore_file), or start the existing Shamir OpenBao first to migrate it.
+        quiet: true
+
+    - name: Look for the seal key backup
+      ansible.builtin.stat:
+        path: "{{ openbao_seal_static_key_restore_file }}"
+      delegate_to: localhost
+      become: false
+      register: openbao_restore_file
+      when: openbao_seal_static_key_restore_file | length > 0
+
+    - name: Assert that the seal key backup is there
+      ansible.builtin.assert:
+        that: openbao_restore_file.stat.exists
+        fail_msg: "{{ openbao_seal_static_key_restore_file }} does not exist on the controller."
+        quiet: true
+      when: openbao_seal_static_key_restore_file | length > 0
+
+    # Not a failure: a lab VM often has no TPM2 chip. The role says so, loudly.
+    - name: Look for a TPM2 chip
+      ansible.builtin.stat:
+        path: /dev/tpmrm0
+      register: openbao_tpm
+
+    - name: Warn that the seal key is not bound to a TPM2 chip
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: no TPM2 chip found. The seal key will be encrypted with a key that lies on the
+          same disk (/var/lib/systemd/credential.secret): root on this host, or a copy of its disk,
+          can unseal OpenBao. Use a host with a TPM2 chip for anything beyond a test.
+      when:
+        - not openbao_tpm.stat.exists
+        - openbao_seal_credential_protection in ['auto', 'host']
+
+- name: Check the initialization settings
+  when: openbao_init | bool
+  block:
+    - name: Assert that the initialization can be saved safely
+      ansible.builtin.assert:
+        that:
+          - openbao_seal == 'static'
+          - openbao_init_shares | int >= openbao_init_threshold | int
+          - openbao_init_threshold | int >= 1
+          - openbao_init_shares | int <= 255
+          - >-
+            not (((openbao_init_output_dir | realpath) ~ '/').startswith(openbao_project_dir ~ '/'))
+            or (((openbao_init_output_dir | realpath) ~ '/').startswith(openbao_artifacts_dir ~ '/'))
+          - >-
+            not (((openbao_seal_backup_dest | realpath) ~ '/').startswith(openbao_project_dir ~ '/'))
+            or (((openbao_seal_backup_dest | realpath) ~ '/').startswith(openbao_artifacts_dir ~ '/'))
+        fail_msg: >-
+          openbao_init needs openbao_seal=static (with Shamir, all key shares in one file would
+          defeat the split), 1 <= openbao_init_threshold <= openbao_init_shares <= 255, and
+          openbao_init_output_dir and openbao_seal_backup_dest outside this repository or inside
+          its git-ignored artifacts/ directory. Set openbao_init: false to initialize by hand.
+        quiet: true
+      delegate_to: localhost
+      become: false

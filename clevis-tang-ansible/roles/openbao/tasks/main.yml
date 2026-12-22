@@ -1,0 +1,32 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+- name: Check the prerequisites
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Install OpenBao
+  ansible.builtin.import_tasks: install.yml
+
+- name: Prepare the directories and the TLS certificate
+  ansible.builtin.import_tasks: tls.yml
+
+- name: Set up the seal
+  ansible.builtin.import_tasks: seal.yml
+
+- name: Configure OpenBao
+  ansible.builtin.import_tasks: configure.yml
+
+- name: Run OpenBao
+  ansible.builtin.import_tasks: service.yml
+
+- name: Initialize OpenBao
+  ansible.builtin.import_tasks: init.yml
+
+- name: Report the state of OpenBao
+  ansible.builtin.import_tasks: status.yml

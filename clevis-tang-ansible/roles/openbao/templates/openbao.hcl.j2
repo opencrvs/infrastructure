@@ -1,0 +1,35 @@
+# {{ ansible_managed }}
+# Full reference: https://openbao.org/docs/configuration/
+
+ui = {{ openbao_ui | ternary('true', 'false') }}
+log_level = "{{ openbao_log_level }}"
+
+# No disable_mlock: OpenBao 2.7 does not know the option any more (it warns about
+# it at every start). The packaged unit keeps secrets out of swap with MemorySwapMax=0.
+
+api_addr     = "{{ openbao_api_addr }}"
+cluster_addr = "{{ openbao_cluster_addr }}"
+
+# Integrated storage. Back it up with `bao operator raft snapshot save`.
+storage "raft" {
+  path    = "{{ openbao_data_dir }}"
+  node_id = "{{ openbao_node_id }}"
+}
+
+listener "tcp" {
+  address         = "{{ openbao_listen_address }}:{{ openbao_api_port }}"
+  cluster_address = "{{ openbao_listen_address }}:{{ openbao_cluster_port }}"
+  tls_cert_file   = "{{ openbao_tls_cert_file }}"
+  tls_key_file    = "{{ openbao_tls_key_file }}"
+  tls_min_version = "tls12"
+}
+{% if openbao_seal == 'static' %}
+
+# Auto-unseal. Keep this block for as long as the data is sealed with the key:
+# OpenBao refuses to start without it. The key is a systemd credential, see
+# the unit drop-in {{ openbao_seal_dropin_file }}.
+seal "static" {
+  current_key_id = "{{ openbao_seal_static_key_id }}"
+  current_key    = "file://{{ openbao_seal_key_file }}"
+}
+{% endif %}

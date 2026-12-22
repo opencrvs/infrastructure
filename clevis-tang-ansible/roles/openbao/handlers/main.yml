@@ -1,0 +1,26 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# The order matters: after a restart the reload finds a running service, so
+# a first run (service not started yet) does not fail on it.
+
+# A restart seals OpenBao. With openbao_seal=static it unseals itself again (or, right
+# after a migration from Shamir, waits for `unseal -migrate`); with shamir it has to be
+# unsealed by hand afterwards.
+- name: Restart openbao
+  ansible.builtin.systemd_service:
+    name: openbao
+    daemon_reload: true
+    state: restarted
+
+# SIGHUP: re-reads the TLS certificate and key without sealing.
+- name: Reload openbao
+  ansible.builtin.systemd_service:
+    name: openbao
+    state: reloaded

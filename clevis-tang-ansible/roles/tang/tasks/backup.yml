@@ -1,0 +1,71 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# OpenCRVS is also distributed under the terms of the Civil Registration
+# & Healthcare Disclaimer located at http://opencrvs.org/license.
+#
+# Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
+---
+# Entry point: tang-backup-keys.yml (tasks_from: backup)
+- name: Check the backup destination
+  ansible.builtin.assert:
+    that:
+      - tang_backup_dest | length > 0
+      - not ((tang_backup_dest | realpath) is match((playbook_dir | realpath) ~ '(/|$)'))
+    fail_msg: >-
+      Pass -e tang_backup_dest=/some/path. It must be outside this repository:
+      the files are private keys.
+    quiet: true
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Create the backup directory on the controller
+  ansible.builtin.file:
+    path: "{{ tang_backup_dest }}/{{ inventory_hostname }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+
+- name: Find all Tang keys, rotated ones included
+  ansible.builtin.find:
+    paths: "{{ tang_keys_dir }}"
+    patterns: "*.jwk"
+    hidden: true
+  register: tang_keys_to_back_up
+
+- name: Check that there are keys to back up
+  ansible.builtin.assert:
+    that: tang_keys_to_back_up.matched >= 2
+    fail_msg: "No Tang keys found in {{ tang_keys_dir }}. Run the tang role first."
+    quiet: true
+
+- name: Fetch the keys
+  ansible.builtin.fetch:
+    src: "{{ item.path }}"
+    dest: "{{ tang_backup_dest }}/{{ inventory_hostname }}/{{ item.path | basename }}"
+    flat: true
+  diff: false
+  loop: "{{ tang_keys_to_back_up.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+
+- name: Restrict the permissions of the fetched keys
+  ansible.builtin.file:
+    path: "{{ tang_backup_dest }}/{{ inventory_hostname }}/{{ item.path | basename }}"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  loop: "{{ tang_keys_to_back_up.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+
+- name: Remind about the offline copy
+  ansible.builtin.debug:
+    msg: >-
+      {{ tang_keys_to_back_up.matched }} keys saved to
+      {{ tang_backup_dest }}/{{ inventory_hostname }}/. Move them to offline
+      storage. To restore on a new host set
+      tang_restore_keys_dir={{ tang_backup_dest }}/{{ inventory_hostname }}.
